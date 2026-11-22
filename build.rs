@@ -4,8 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/netwatchpro.ico");
     #[cfg(windows)]
     {
-        embed_resource::compile("assets/app.rc", embed_resource::NONE)
-            .manifest_required()
-            .unwrap();
+        // embed-resource 2.x: returns () and aborts the build itself on failure
+        embed_resource::compile("assets/app.rc", embed_resource::NONE);
     }
 }
