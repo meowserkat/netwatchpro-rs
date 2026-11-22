@@ -28,11 +28,9 @@ if not exist "Cargo.toml" (
     goto :fail
 )
 set "APP_VERSION="
-for /f "tokens=2 delims==" %%v in ('findstr /b /r /c:"version *= *\"" Cargo.toml') do (
-    if not defined APP_VERSION set "APP_VERSION=%%v"
+for /f "usebackq tokens=1,2 delims== " %%a in ("Cargo.toml") do (
+    if "%%a"=="version" if not defined APP_VERSION set "APP_VERSION=%%~b"
 )
-set "APP_VERSION=!APP_VERSION: =!"
-set "APP_VERSION=!APP_VERSION:"=!"
 
 if "!APP_VERSION!"=="" (
     echo  ERROR: Could not read version from Cargo.toml.
