@@ -1,0 +1,33 @@
+[package]
+name = "netwatchpro"
+version = "3.0.0"
+edition = "2021"
+description = "NetWatch Pro - Windows internet / LAN / GPS monitor"
+license = "MIT"
+
+[[bin]]
+name = "NetWatchPro"
+path = "src/main.rs"
+
+[features]
+default = ["tls"]
+# HTTPS (public-IP lookup) and SMTP-over-TLS (Submit Logs by email) need a TLS stack.
+# On Windows native-tls uses the built-in SChannel, so there is no OpenSSL to install.
+# Build with `--no-default-features` for a TLS-free binary (no public IP, no email).
+tls = ["dep:native-tls", "dep:lettre"]
+
+[dependencies]
+native-tls = { version = "0.2", optional = true }
+lettre = { version = "0.11", default-features = false, optional = true, features = ["smtp-transport", "native-tls", "builder"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nwp_check)'] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

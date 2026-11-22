@@ -1,0 +1,104 @@
+{
+  "check_interval_sec": 5,
+  "ping_timeout_sec": 2,
+  "ip_refresh_interval_sec": 300,
+  "latency_history_max": 120,
+  "log_to_file": true,
+  "log_to_syslog": false,
+  "syslog_host": "syslog.yourdomain.local",
+  "syslog_port": 514,
+  "log_max_mb": 25,
+  "last_layout": "main",
+  "mute_all_public": false,
+  "mute_all_internal": false,
+  "wan_sound_offline": {
+    "preset": "Descending (offline)",
+    "wav": "",
+    "mute": false
+  },
+  "wan_sound_online": {
+    "preset": "Ascending (online)",
+    "wav": "",
+    "mute": false
+  },
+  "public_targets": [
+    {
+      "label": "Google DNS",
+      "host": "8.8.8.8"
+    },
+    {
+      "label": "Cloudflare DNS",
+      "host": "1.1.1.1"
+    }
+  ],
+  "internal_targets": [
+    {
+      "label": "Default Gateway",
+      "host": "192.168.1.1",
+      "sound_down": {
+        "preset": "Low beep (disconnect)",
+        "wav": "",
+        "mute": false
+      },
+      "sound_up": {
+        "preset": "None (silent)",
+        "wav": "",
+        "mute": false
+      }
+    },
+    {
+      "label": "Domain Controller",
+      "host": "192.168.1.10",
+      "sound_down": {
+        "preset": "Low beep (disconnect)",
+        "wav": "",
+        "mute": true
+      },
+      "sound_up": {
+        "preset": "None (silent)",
+        "wav": "",
+        "mute": true
+      }
+    },
+    {
+      "label": "File Server",
+      "host": "192.168.1.20",
+      "sound_down": {
+        "preset": "Low beep (disconnect)",
+        "wav": "",
+        "mute": true
+      },
+      "sound_up": {
+        "preset": "None (silent)",
+        "wav": "",
+        "mute": true
+      }
+    }
+  ],
+  "log_submit": {
+    "_comment": "Set unc_path and/or smtp_host to enable log submission destinations. smtp_password is stored in PLAINTEXT - use a dedicated low-privilege mail account.",
+    "unc_path": "\\\\fileserver\\IT\\NetWatchLogs",
+    "smtp_host": "mail.yourdomain.com",
+    "smtp_port": 587,
+    "smtp_tls": true,
+    "smtp_user": "netwatchpro@yourdomain.com",
+    "smtp_password": "your-smtp-password-here",
+    "smtp_from": "netwatchpro@yourdomain.com",
+    "smtp_to": "helpdesk@yourdomain.com",
+    "smtp_verify_tls": true
+  },
+  "gps_enabled": true,
+  "gps_udp_port": 17335,
+  "gps_timeout_sec": 10,
+  "gps_sound_offline": {
+    "preset": "Descending (offline)",
+    "wav": "",
+    "mute": false
+  },
+  "gps_sound_online": {
+    "preset": "Ascending (online)",
+    "wav": "",
+    "mute": false
+  },
+  "gps_source_ip": ""
+}
