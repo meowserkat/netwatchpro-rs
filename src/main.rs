@@ -39,11 +39,12 @@ fn main() {
     // A panic on any thread must leave a trace: the Windows build has no console.
     std::panic::set_hook(Box::new(|info| { log_error!("PANIC: {}", info); }));
 
-    let loaded = config::load(&paths.config_file, &netutil::default_gateway());
+    let loaded = config::load(&paths.config_file, netutil::default_gateway);
     let cfg = loaded.cfg;
-    if let Err(e) = config::save(&paths.config_file, &cfg) { eprintln!("could not write config: {}", e); }
+    let saved = if loaded.can_save { config::save(&paths.config_file, &cfg) } else { Ok(()) };
     logging::configure(cfg.log_to_file, cfg.log_to_syslog.then(|| (cfg.syslog_host.as_str(), cfg.syslog_port)), cfg.log_max_mb);
     if let Some(w) = loaded.warning { log_warn!("{}", w); }
+    if let Err(e) = saved { log_error!("Could not write config.json: {}", e); }
 
     let engine = engine::Engine::new(&cfg, ping::system_pinger(), Arc::new(netutil::public_ip));
     engine.start();
@@ -51,7 +52,7 @@ fn main() {
     if cfg.gps_enabled { gps.start(&cfg); }
 
     #[cfg(any(windows, nwp_check))]
-    ui::run(Arc::new(ui::App { cfg: std::sync::Mutex::new(cfg), engine, gps, hostname: host }));
+    ui::run(Arc::new(ui::App { cfg: std::sync::Mutex::new(cfg), engine, gps, hostname: host, cfg_on_disk: loaded.can_save.into() }));
 
     // Development builds on other platforms: `NetWatchPro --headless [seconds]` runs the engine and
     // prints the live log, which is handy for checking pings / GPS without the Windows UI.

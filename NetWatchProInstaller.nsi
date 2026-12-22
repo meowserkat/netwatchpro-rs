@@ -1,4 +1,4 @@
-; ============================================================
+﻿; ============================================================
 ; NetWatch Pro - NSIS Installer Script
 ; ============================================================
 ;
@@ -15,6 +15,9 @@
 ;   /D=<path>       - Override install directory (must be LAST argument, no quotes)
 ;   /CONFIG=<path>  - Path to a pre-built config.json to deploy alongside the EXE
 ;                     If omitted, a default config is generated on first app launch.
+;
+;   Exit code 0 = installed.  2 = not installed (Windows too old, or NetWatchPro.exe could
+;   not be replaced); an existing installation is left as it was.
 ;
 ; SILENT UNINSTALL:
 ;   "%ProgramFiles%\NetWatchPro\Uninstall.exe" /S
@@ -34,6 +37,13 @@ Unicode True
 !define APP_PUBLISHER  "NetWatch Pro"
 !define REG_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetWatchPro"
 !define REG_APP_KEY    "Software\NetWatchPro"
+!define SERVICE        "NetWatchProSvc"
+
+; Windows tools are always called by full path: a bare name is looked up next to the setup EXE
+; first, so a file planted in Downloads would run with administrator rights.
+!define ICACLS         '"$SYSDIR\icacls.exe"'
+!define SC             '"$SYSDIR\sc.exe"'
+!define TASKKILL       '"$SYSDIR\taskkill.exe"'
 
 ; ── NSIS includes ─────────────────────────────────────────────────────────
 !include "MUI2.nsh"
@@ -74,7 +84,8 @@ $\r$\nFor silent deployment use: NetWatchProSetup.exe /S\
 $\r$\nWith predefined config:   /CONFIG=\\server\share\config.json\
 $\r$\n$\r$\nClick Next to continue."
 
-!define MUI_FINISHPAGE_RUN          "$INSTDIR\${APP_EXE}"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_RUN_TEXT     "Launch ${APP_NAME} now"
 !define MUI_FINISHPAGE_LINK         "Open install folder"
 !define MUI_FINISHPAGE_LINK_LOCATION "$INSTDIR"
@@ -94,6 +105,44 @@ $\r$\n$\r$\nClick Next to continue."
 ; Variables
 ; ══════════════════════════════════════════════════════════════════════════
 Var ConfigSourcePath   ; path passed via /CONFIG= (empty if not supplied)
+Var ServiceWasRunning  ; 1 = the optional Windows service was running and must be started again
+
+; Stop the service first (NSSM would restart the app right away), then any copy still running.
+!macro StopApp
+    StrCpy $ServiceWasRunning 0
+    nsExec::Exec '${SC} stop ${SERVICE}'
+    Pop $R2
+    ${If} $R2 == 0
+        StrCpy $ServiceWasRunning 1
+        ${For} $R3 1 15
+            Sleep 1000
+            nsExec::Exec '"$SYSDIR\cmd.exe" /c ""$SYSDIR\sc.exe" query ${SERVICE} | "$SYSDIR\find.exe" "STOPPED""'
+            Pop $R2
+            ${If} $R2 == 0
+                ${ExitFor}
+            ${EndIf}
+        ${Next}
+    ${EndIf}
+    nsExec::ExecToLog '${TASKKILL} /IM "${APP_EXE}" /F'
+    Pop $R2
+    ${If} $R2 == 0
+        Sleep 800
+    ${EndIf}
+!macroend
+
+!macro StartServiceAgain
+    ${If} $ServiceWasRunning == 1
+        nsExec::ExecToLog '${SC} start ${SERVICE}'
+        Pop $R2
+    ${EndIf}
+!macroend
+
+!macro DeleteShortcuts
+    Delete "$DESKTOP\${APP_NAME}.lnk"
+    Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+    Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
+    RMDir  "$SMPROGRAMS\${APP_NAME}"
+!macroend
 
 ; ══════════════════════════════════════════════════════════════════════════
 ; INSTALLER SECTION
@@ -101,19 +150,69 @@ Var ConfigSourcePath   ; path passed via /CONFIG= (empty if not supplied)
 Section "NetWatch Pro" SecMain
     SectionIn RO
 
-    ; ── Install application EXE ───────────────────────────────────────────
+    ; ── Lock down a custom install folder ─────────────────────────────────
+    ;    Program Files is protected by Windows.  A folder such as C:\Tools is not: any user
+    ;    could swap the EXE that others (or the service, with full rights) then run.  Only done
+    ;    for a folder that is ours: new, or named NetWatchPro.
+    StrCpy $R4 0
+    ${IfNot} ${FileExists} "$INSTDIR\*.*"
+        StrCpy $R4 1
+    ${EndIf}
+    ${GetFileName} "$INSTDIR" $R5
+    ${If} $R5 == "NetWatchPro"
+        StrCpy $R4 1
+    ${EndIf}
+    StrLen $R5 "$PROGRAMFILES64\"
+    StrCpy $R5 "$INSTDIR" $R5
+    ${If} $R5 == "$PROGRAMFILES64\"
+        StrCpy $R4 0
+    ${EndIf}
+
     SetOutPath "$INSTDIR"
+    ${If} $R4 == 1
+        ; *S-1-5-18 = SYSTEM, *S-1-5-32-544 = Administrators, *S-1-5-32-545 = Users.
+        ; Group names are translated on non-English Windows; these IDs are not.
+        nsExec::ExecToLog '${ICACLS} "$INSTDIR" /setowner *S-1-5-32-544 /Q'
+        Pop $R2
+        nsExec::ExecToLog '${ICACLS} "$INSTDIR" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /Q'
+        Pop $R2
+    ${EndIf}
+
+    ; ── Install application EXE ───────────────────────────────────────────
+    !insertmacro StopApp
+    StrCpy $R6 0
+    install_exe:
+    ClearErrors
+    SetOverwrite try
     File "dist\${APP_EXE}"
+    SetOverwrite on
+    ${If} ${Errors}
+        IntOp $R6 $R6 + 1
+        ${If} $R6 < 10          ; an antivirus scan may hold the old file for a moment
+            Sleep 1000
+            Goto install_exe
+        ${EndIf}
+        MessageBox MB_RETRYCANCEL|MB_ICONSTOP \
+            "Could not replace $INSTDIR\${APP_EXE}.$\r$\n$\r$\nClose ${APP_NAME} for every user on this PC, then try again." \
+            /SD IDCANCEL IDRETRY install_exe
+        !insertmacro StartServiceAgain
+        SetErrorLevel 2
+        Abort "Could not replace ${APP_EXE}. The installed version was left as it was."
+    ${EndIf}
     !ifdef HAVE_ICO
       File "assets\netwatchpro.ico"
     !endif
 
     ; ── Create config\ and logs\ with user MODIFY permission (not Full Control: ─
-    ;    Full Control would also let any user change the folder ACL / take ownership)
+    ;    Full Control would also let any user change the folder ACL / take ownership).
+    ;    No /T: files inside inherit this anyway, and /T would follow a link that a user
+    ;    placed in there and open up whatever it points to.
     CreateDirectory "$INSTDIR\config"
     CreateDirectory "$INSTDIR\logs"
-    nsExec::ExecToLog 'icacls "$INSTDIR\config" /grant Users:(OI)(CI)M /T /Q'
-    nsExec::ExecToLog 'icacls "$INSTDIR\logs"   /grant Users:(OI)(CI)M /T /Q'
+    nsExec::ExecToLog '${ICACLS} "$INSTDIR\config" /grant *S-1-5-32-545:(OI)(CI)M /Q'
+    Pop $R2
+    nsExec::ExecToLog '${ICACLS} "$INSTDIR\logs" /grant *S-1-5-32-545:(OI)(CI)M /Q'
+    Pop $R2
 
     ; ── Deploy predefined config.json if /CONFIG= was supplied ────────────
     ;
@@ -134,8 +233,6 @@ Section "NetWatch Pro" SecMain
                 DetailPrint "         App will generate default config on first run."
             ${Else}
                 DetailPrint "Deployed config.json from: $ConfigSourcePath"
-                ; Grant write access to the deployed file too
-                nsExec::ExecToLog 'icacls "$INSTDIR\config\config.json" /grant Users:M /Q'
             ${EndIf}
         ${Else}
             DetailPrint "WARNING: /CONFIG= path not found: $ConfigSourcePath"
@@ -170,8 +267,11 @@ Section "NetWatch Pro" SecMain
     ; ── Uninstaller ───────────────────────────────────────────────────────
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-    ; ── Desktop shortcut (skipped in silent mode) ─────────────────────────
-    ;   CreateShortcut is silent-safe — it just won't show UI
+    ; ── Shortcuts for every user ──────────────────────────────────────────
+    ;    Versions before 3.1 made them for the installing account only, which is Local System
+    ;    under PDQ Deploy, so nobody saw them.  Remove those first.
+    !insertmacro DeleteShortcuts
+    SetShellVarContext all
     CreateShortcut \
         "$DESKTOP\${APP_NAME}.lnk" \
         "$INSTDIR\${APP_EXE}" \
@@ -191,16 +291,21 @@ Section "NetWatch Pro" SecMain
         "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" \
         "$INSTDIR\Uninstall.exe"
 
+    !insertmacro StartServiceAgain
+
 SectionEnd
+
+; Setup runs as administrator; Explorer starts the app with the user's normal rights.
+Function LaunchApp
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"'
+FunctionEnd
 
 ; ══════════════════════════════════════════════════════════════════════════
 ; UNINSTALLER — fully silent when run with /S
 ; ══════════════════════════════════════════════════════════════════════════
 Section "Uninstall"
 
-    ; Kill any running instance
-    nsExec::ExecToLog 'taskkill /IM "${APP_EXE}" /F'
-    Sleep 1000
+    !insertmacro StopApp
 
     ; Remove autostart entry if the app set one
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "NetWatchPro"
@@ -219,6 +324,9 @@ Section "Uninstall"
     IfSilent silent_uninstall interactive_uninstall
 
     interactive_uninstall:
+        ; Silent uninstall leaves the service entry, so a reinstall in the same folder still works
+        nsExec::ExecToLog '${SC} delete ${SERVICE}'
+        Pop $R2
         MessageBox MB_YESNO|MB_ICONQUESTION \
             "Remove configuration and log files?$\r$\n$\r$\n\
 $INSTDIR\config$\r$\n\
@@ -239,10 +347,9 @@ Choose No to keep your settings and logs." \
 
     RMDir "$INSTDIR"
 
-    Delete "$DESKTOP\${APP_NAME}.lnk"
-    Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
-    Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
-    RMDir  "$SMPROGRAMS\${APP_NAME}"
+    !insertmacro DeleteShortcuts     ; per-user ones from versions before 3.1
+    SetShellVarContext all
+    !insertmacro DeleteShortcuts
 
     DeleteRegKey HKLM "${REG_APP_KEY}"
     DeleteRegKey HKLM "${REG_UNINST_KEY}"
@@ -270,7 +377,8 @@ Function .onInit
     ; ── Windows 10 minimum ────────────────────────────────────────────────
     ${IfNot} ${AtLeastWin10}
         MessageBox MB_OK|MB_ICONSTOP \
-            "${APP_NAME} requires Windows 10 or newer."
+            "${APP_NAME} requires Windows 10 or newer." /SD IDOK
+        SetErrorLevel 2
         Abort
     ${EndIf}
 
@@ -288,9 +396,7 @@ Function .onInit
         IfSilent silent_upgrade interactive_check
 
         silent_upgrade:
-            ; Kill running instance and proceed — no dialog in silent mode
-            nsExec::ExecToLog 'taskkill /IM "${APP_EXE}" /F'
-            Sleep 800
+            ; No dialog in silent mode.  The running copy is closed when files are replaced.
             Goto init_done
 
         interactive_check:
@@ -303,8 +409,6 @@ Do you want to reinstall / repair this version?" \
                     IDYES do_reinstall
                 Abort
                 do_reinstall:
-                nsExec::ExecToLog 'taskkill /IM "${APP_EXE}" /F'
-                Sleep 800
                 Goto init_done
 
             ; ── Different version: offer upgrade ──────────────────────────
@@ -319,8 +423,6 @@ Click No to cancel." \
                     IDYES do_upgrade
                 Abort
                 do_upgrade:
-                nsExec::ExecToLog 'taskkill /IM "${APP_EXE}" /F'
-                Sleep 800
                 Goto init_done
             ${EndIf}
 

@@ -30,6 +30,8 @@ struct St {
     autostart: HWND,
     pubp: Panel, intp: Panel,
 }
+/// Result of the last Submit Logs run, handed from the worker thread to the UI thread.
+static REPORT: Mutex<Option<crate::submit::Report>> = Mutex::new(None);
 thread_local! { static ST: RefCell<Option<St>> = RefCell::new(None); }
 fn st<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> { ST.with(|s| s.borrow_mut().as_mut().map(f)) }
 
@@ -393,7 +395,7 @@ fn find_nssm() -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         let p = dir.join("nssm.exe");
-        if p.is_file() {
+        if dir.is_absolute() && p.is_file() {
             let mut c = std::process::Command::new(&p); c.arg("version");
             if crate::netutil::run_status(c).0 { return Some(p); }
         }
@@ -404,6 +406,12 @@ fn find_nssm() -> Option<std::path::PathBuf> {
 fn install_service(h: HWND) {
     let Some(nssm) = find_nssm() else { message_box(h, "NSSM not found", "Download nssm.exe from https://nssm.cc and add to PATH, then retry.", MB_OK | MB_ICONWARNING); return };
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let under = |v: &str| std::env::var_os(v).is_some_and(|d| std::path::Path::new(&exe).starts_with(d));
+    if !under("ProgramFiles") && !under("ProgramW6432") {
+        let q = format!("The service runs with full system rights, and NetWatch Pro is not installed in Program Files:\n\n{}\n\n\
+                         Anyone who can change files in that folder would gain full control of this PC.  Install the service anyway?", exe);
+        if message_box(h, "Service security", &q, MB_YESNO | MB_ICONWARNING) != IDYES { return; }
+    }
     let steps: [Vec<&str>; 4] = [vec!["install", SVC, &exe], vec!["set", SVC, "DisplayName", APP_NAME], vec!["set", SVC, "Start", "SERVICE_AUTO_START"], vec!["start", SVC]];
     let mut failed = vec![];
     for a in steps {
@@ -434,13 +442,14 @@ fn start_submit(h: HWND) {
     let host = app().hostname.clone();
     let _ = std::thread::Builder::new().name("submit-logs".into()).spawn(move || {
         let report = crate::submit::submit_logs(&ls, &dir, &host, &|m| set_text(btn, m));
-        let p = Box::into_raw(Box::new(report));
-        if unsafe { PostMessageW(h, WM_SUBMIT_DONE, 0, p as isize) } == 0 { drop(unsafe { Box::from_raw(p) }); } // window already closed
+        *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        unsafe { PostMessageW(h, WM_SUBMIT_DONE, 0, 0); }
     });
 }
 
-fn submit_done(h: HWND, l: LPARAM) {
-    let rep = unsafe { Box::from_raw(l as *mut crate::submit::Report) };
+fn submit_done(h: HWND) {
+    // Taken from our own memory, not from a pointer in the message: any program can post messages.
+    let Some(rep) = REPORT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     if let Some(btn) = st(|t| t.submit_btn) { unsafe { EnableWindow(btn, 1); } set_text(btn, "Submit Logs Now"); }
     let mut text = rep.results.join("\n");
     if rep.errors.is_empty() { message_box(h, "Submit Logs — Done", &text, MB_OK | MB_ICONINFORMATION); }
@@ -492,7 +501,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             }
             0
         }
-        WM_SUBMIT_DONE => { submit_done(h, l); 0 }
+        WM_SUBMIT_DONE => { submit_done(h); 0 }
         WM_CLOSE => { DestroyWindow(h); 0 }
         WM_DESTROY => { ST.with(|s| *s.borrow_mut() = None); 0 }
         _ => DefWindowProcW(h, m, w, l),

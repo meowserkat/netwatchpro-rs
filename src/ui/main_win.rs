@@ -5,6 +5,7 @@ use super::canvas::*;
 use super::*;
 use crate::timeutil::fmt_dur;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 const WIDTH: i32 = 540;
@@ -25,15 +26,15 @@ struct Ms {
     details: bool, ip_visible: bool, tab: usize,
     scroll: [i32; 5], max_scroll: [i32; 5],
     hits: Vec<(RECT, Act)>, hover: Option<Act>,
-    tray_online: Option<bool>, tray_icon: HICON, tray_tip: String, taskbar_msg: u32,
-    log_cache: (u64, Vec<String>),
+    tray_online: Option<bool>, tray_icon: HICON, tray_tip: String, tray_ok: bool, taskbar_msg: u32,
+    log_cache: (u64, Rc<Vec<String>>),
     deskband: HWND, about: HWND,
 }
 
 thread_local! {
     static MS: RefCell<Ms> = RefCell::new(Ms {
         details: true, ip_visible: false, tab: 0, scroll: [0; 5], max_scroll: [0; 5], hits: vec![], hover: None,
-        tray_online: None, tray_icon: 0, tray_tip: String::new(), taskbar_msg: 0, log_cache: (u64::MAX, vec![]),
+        tray_online: None, tray_icon: 0, tray_tip: String::new(), tray_ok: false, taskbar_msg: 0, log_cache: (u64::MAX, Rc::new(vec![])),
         deskband: 0, about: 0,
     });
 }
@@ -47,20 +48,23 @@ pub fn notify_applied() { let h = main_hwnd(); if h != 0 { unsafe { PostMessageW
 pub struct Row { pub label: String, pub host: String, pub lat: Option<f64>, pub up: Option<bool>, pub uptime: f64, pub down: u32 }
 pub struct Snap {
     pub wan: Option<bool>, pub ip: String, pub wan_uptime: f64, pub best_lat: Option<f64>, pub disc: u32,
-    pub pubs: Vec<Row>, pub ints: Vec<Row>, pub wan_log: String, pub gps: crate::gps::GpsState, pub gps_enabled: bool,
+    pub pubs: Vec<Row>, pub ints: Vec<Row>, pub wan_log: Vec<String>, pub gps_log: Vec<String>, pub gps: crate::gps::GpsState, pub gps_enabled: bool,
     pub session: f64, pub interval: u32,
 }
 
-pub fn snapshot() -> Snap {
+/// `tab` is the visible detail tab (None = collapsed): its log is the only one worth formatting.
+pub fn snapshot(tab: Option<usize>) -> Snap {
     let a = app();
     let now = crate::timeutil::now();
     let row = |s: &crate::engine::TargetState| Row { label: s.label().into(), host: s.host().into(), lat: s.latency_ms, up: s.up,
                                                      uptime: s.uptime_since_last_down(now), down: s.down_count };
     let c = cfg();
+    let gps = a.gps.snapshot();
+    let gps_log = if tab == Some(3) { crate::gps::outage_lines(&gps.disc_events) } else { vec![] };
     let st = a.engine.state.lock().unwrap_or_else(|e| e.into_inner());
     Snap { wan: st.wan_online, ip: st.public_ip.clone(), wan_uptime: st.wan_uptime(now), best_lat: st.best_public_latency(),
            disc: st.wan_disc_count, pubs: st.pub_states.iter().map(row).collect(), ints: st.int_states.iter().map(row).collect(),
-           wan_log: st.wan_disc_log(), gps: a.gps.snapshot(), gps_enabled: c.gps_enabled, session: now - st.session_start,
+           wan_log: if tab == Some(2) { st.wan_disc_log() } else { vec![] }, gps, gps_log, gps_enabled: c.gps_enabled, session: now - st.session_start,
            interval: c.check_interval_sec }
 }
 
@@ -124,7 +128,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             0
         }
         WM_MOUSEWHEEL => {
-            let lines = ((w >> 16) as u16 as i16 as i32) / 120 * 3;
+            let lines = ((w >> 16) as u16 as i16 as i32) * 3 / 120;
             ms(|s| {
                 let t = s.tab;
                 let v = if t == 4 { s.scroll[t] + lines } else { s.scroll[t] - lines };
@@ -139,7 +143,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             // (unless it is running as a deskband) so an operator notices.
             if w == 2 && ms(|s| s.deskband) == 0 { show_window(h); }
             tray_update(h);
-            deskband::invalidate();
+            deskband::refresh();
             InvalidateRect(h, std::ptr::null(), 0);
             0
         }
@@ -150,7 +154,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_DESTROY => { KillTimer(h, TIMER_ID); tray_remove(h); PostQuitMessage(0); 0 }
         _ => {
             if m != 0 && m == ms(|s| s.taskbar_msg) { // Explorer restarted: its tray was wiped, add ours again
-                ms(|s| s.tray_online = None);
+                ms(|s| { s.tray_online = None; s.tray_ok = false; });
                 tray_add(h, false);
             }
             DefWindowProcW(h, m, w, l)
@@ -270,7 +274,7 @@ fn export_config(h: HWND) {
 fn import_config(h: HWND) {
     let Some(path) = pick_file(h, "Import Configuration", &[("JSON config", "*.json"), ("All files", "*.*")], false, "", "json") else { return };
     let res = std::fs::read(&path).map_err(|e| e.to_string())
-        .and_then(|b| crate::json::parse(&String::from_utf8_lossy(&b)))
+        .and_then(|b| crate::json::parse(&crate::config::decode_text(&b)))
         .and_then(|v| crate::config::import_preview(&v, &cfg()));
     match res {
         Err(e) => { message_box(h, "Import failed", &e, MB_OK | MB_ICONERROR); }
@@ -278,7 +282,11 @@ fn import_config(h: HWND) {
             // log_submit decides where system info + logs get sent: make the user look at it first.
             if !changed.is_empty() {
                 let list: Vec<String> = changed.iter().map(|(k, v)| format!("  {}: {}", k, v)).collect();
-                let q = format!("This file changes where Submit Logs sends data:\n\n{}\n\nOnly continue if you trust this file.  Apply it?", list.join("\n"));
+                let pw = &cfg().log_submit.smtp_password;
+                let note = if !pw.is_empty() && *pw == merged.log_submit.smtp_password && changed.iter().any(|(k, _)| k == "smtp_host" || k == "smtp_port") {
+                    "\n\nYour saved SMTP password will be used with the new mail server."
+                } else { "" };
+                let q = format!("This file changes where this PC sends data, or how it is protected:\n\n{}{}\n\nOnly continue if you trust this file.  Apply it?", list.join("\n"), note);
                 if message_box(h, "Import — log destinations", &q, MB_YESNO | MB_ICONWARNING) != IDYES { return; }
             }
             match super::apply_config(merged) {
@@ -311,8 +319,10 @@ fn tray_add(h: HWND, online: bool) {
     n.uCallbackMessage = WM_TRAY;
     n.hIcon = icon;
     set_tip(&mut n, super::APP_NAME);
-    unsafe { Shell_NotifyIconW(NIM_ADD, &mut n); }
-    let old = ms(|m| { let o = m.tray_icon; m.tray_icon = icon; m.tray_online = Some(online); m.tray_tip = super::APP_NAME.into(); o });
+    // Right after logon the taskbar may not be ready and this fails; tray_update tries again.
+    // NIM_MODIFY covers an add that timed out but did go through.
+    let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &mut n) != 0 || Shell_NotifyIconW(NIM_MODIFY, &mut n) != 0 };
+    let old = ms(|m| { let o = m.tray_icon; m.tray_icon = icon; m.tray_online = Some(online); m.tray_tip = super::APP_NAME.into(); m.tray_ok = ok; o });
     if old != 0 { unsafe { DestroyIcon(old); } }
 }
 
@@ -322,8 +332,9 @@ fn tray_remove(h: HWND) { let mut n = nid(h); unsafe { Shell_NotifyIconW(NIM_DEL
 fn tray_update(h: HWND) {
     let (online, lat) = { let st = app().engine.state.lock().unwrap_or_else(|e| e.into_inner()); (st.wan_online, st.best_public_latency()) };
     let on = online == Some(true);
-    let tip = format!("{} – {}", super::APP_NAME, match (online, lat) { (Some(true), Some(l)) => format!("Online {:.0} ms", l), (Some(true), None) => "Online".into(),
+    let tip = format!("{} – {}", super::APP_NAME, match (online, lat) { (Some(true), Some(l)) => format!("Online {} ms", fmt_ms(l)), (Some(true), None) => "Online".into(),
                                                                          (Some(false), _) => "OFFLINE".into(), _ => "Checking…".into() });
+    if !ms(|m| m.tray_ok) { tray_add(h, on); }
     let (icon_changed, tip_changed) = ms(|m| (m.tray_online != Some(on), m.tray_tip != tip));
     if !icon_changed && !tip_changed { return; }
     let mut n = nid(h);
@@ -337,7 +348,9 @@ fn tray_update(h: HWND) {
     }
     set_tip(&mut n, &tip);
     ms(|m| m.tray_tip = tip);
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &mut n); if old_icon != 0 { DestroyIcon(old_icon); } }
+    let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &mut n) } != 0;
+    ms(|m| m.tray_ok = ok);
+    if old_icon != 0 { unsafe { DestroyIcon(old_icon); } }
 }
 
 fn on_tray(h: HWND, mouse_msg: u32) {
@@ -378,9 +391,12 @@ fn on_paint(h: HWND) {
             let bmp = CreateCompatibleBitmap(hdc, w, ht);
             let old = SelectObject(mem, bmp);
             let cv = Canvas { dc: mem };
-            let snap = snapshot();
             let (details, ip_vis, tab, scroll, hover) = ms(|m| (m.details, m.ip_visible, m.tab, m.scroll, m.hover));
-            let log = { let v = crate::logging::mem_version(); ms(|m| { if m.log_cache.0 != v { m.log_cache = crate::logging::mem_snapshot(); } m.log_cache.1.clone() }) };
+            let snap = snapshot(details.then_some(tab));
+            let log = if details && tab == 4 {
+                let v = crate::logging::mem_version();
+                ms(|m| { if m.log_cache.0 != v { let (v, l) = crate::logging::mem_snapshot(); m.log_cache = (v, Rc::new(l)); } m.log_cache.1.clone() })
+            } else { Rc::new(vec![]) };
             let (hits, max_scroll) = draw(&cv, w, ht, &snap, details, ip_vis, tab, scroll, hover, &log);
             ms(|m| { m.hits = hits; m.max_scroll = max_scroll; });
             BitBlt(hdc, 0, 0, w, ht, mem, 0, 0, SRCCOPY);
@@ -438,7 +454,7 @@ fn draw(cv: &Canvas, w: i32, h: i32, sn: &Snap, details: bool, ip_vis: bool, tab
     cv.text_in(rc(x - s(8), r1.top, s(8), s(56)), "│", DIM, f.mono, DT_CENTER);
     let tiles: [(&str, String, COLORREF); 3] = [
         ("ONLINE SINCE", if sn.wan_uptime > 0.0 { fmt_dur(sn.wan_uptime) } else { "—".into() }, FG),
-        ("LATENCY", sn.best_lat.filter(|l| *l > 0.0).map(|l| format!("{}ms", l as i64)).unwrap_or_else(|| "—".into()), lat_color(sn.best_lat)),
+        ("LATENCY", sn.best_lat.filter(|l| *l > 0.0).map(|l| format!("{}ms", fmt_ms(l))).unwrap_or_else(|| "—".into()), lat_color(sn.best_lat)),
         ("DISC#", sn.disc.to_string(), FG),
     ];
     let tile_w = ((r1.right - x - s(6)) / 3).max(s(60));
@@ -506,11 +522,11 @@ fn draw(cv: &Canvas, w: i32, h: i32, sn: &Snap, details: bool, ip_vis: bool, tab
     let inner = RECT { left: content.left + s(6), top: content.top + s(6), right: content.right - s(6), bottom: content.bottom - s(6) };
     let clip = cv.clip(content);
     match tab {
-        0 | 1 => draw_table(cv, inner, if tab == 0 { &sn.pubs } else { &sn.ints }, tab == 0),
+        0 | 1 => max_scroll[tab] = draw_table(cv, inner, if tab == 0 { &sn.pubs } else { &sn.ints }, tab == 0, scroll[tab]),
         2 => {
             let btn_h = s(26);
             let text_area = RECT { bottom: inner.bottom - btn_h - s(6), ..inner };
-            max_scroll[2] = draw_lines(cv, text_area, &sn.wan_log.lines().map(str::to_string).collect::<Vec<_>>(), scroll[2], false, FG);
+            max_scroll[2] = draw_lines(cv, text_area, &sn.wan_log, scroll[2], false, FG);
             let b1 = rc(inner.left, inner.bottom - btn_h, s(110), btn_h);
             let b2 = rc(b1.right + s(8), inner.bottom - btn_h, s(100), btn_h);
             cv.button(b1, "Reset Session", if hover == Some(Act::Reset) { rgb(0x7a, 0x3a, 0x3a) } else { BTN_RED }, rgb(255, 255, 255), f.small);
@@ -525,7 +541,8 @@ fn draw(cv: &Canvas, w: i32, h: i32, sn: &Snap, details: bool, ip_vis: bool, tab
     (hits, max_scroll)
 }
 
-fn draw_table(cv: &Canvas, r: RECT, rows: &[Row], public: bool) {
+/// Target table; scrolls when there are more targets than fit.  Returns max scroll.
+fn draw_table(cv: &Canvas, r: RECT, rows: &[Row], public: bool, scroll: i32) -> i32 {
     let f = fonts();
     let cw = r.right - r.left;
     let cols = [0.26f32, 0.24, 0.14, 0.14, 0.22];
@@ -535,15 +552,17 @@ fn draw_table(cv: &Canvas, r: RECT, rows: &[Row], public: bool) {
     for (i, hd) in heads.iter().enumerate() { cv.text_in(rc(xs[i], r.top, cw / 5, s(20)), hd, LBL, f.small_b, DT_LEFT); }
     cv.rect(r.left, r.top + s(21), cw, 1, DB_BORDER);
     let mut y = r.top + s(24);
-    for row in rows {
-        if y + s(20) > r.bottom { break; }
-        let lat = row.lat.filter(|l| *l > 0.0).map(|l| format!("{} ms", l as i64)).unwrap_or_else(|| "—".into());
+    let vis = ((r.bottom - y) / s(20)).max(1) as usize;
+    let max = rows.len().saturating_sub(vis) as i32;
+    for row in rows.iter().skip(scroll.clamp(0, max) as usize).take(vis) {
+        let lat = row.lat.filter(|l| *l > 0.0).map(|l| format!("{} ms", fmt_ms(l))).unwrap_or_else(|| "—".into());
         let (st, col) = match row.up { Some(true) => ("● Up", GREEN), Some(false) => ("● Down", RED), None => ("?", DIM) };
         let last = if public { if row.up == Some(true) { fmt_dur(row.uptime) } else { "offline".into() } } else { row.down.to_string() };
         let cells: [(&str, COLORREF); 5] = [(&row.label, FG), (&row.host, FG), (&lat, lat_color(row.lat)), (st, col), (&last, FG)];
         for (i, (t, c)) in cells.iter().enumerate() { cv.text_in(rc(xs[i], y, (cw as f32 * cols[i]) as i32 - s(4), s(20)), t, *c, f.mono, DT_LEFT); }
         y += s(20);
     }
+    max
 }
 
 /// Scrollable text.  `from_bottom`: offset counts lines scrolled up from the newest line.  Returns max scroll.
@@ -589,8 +608,7 @@ fn draw_gps(cv: &Canvas, r: RECT, sn: &Snap, scroll: i32) -> i32 {
     let y = r.top + 6 * s(22) + s(4);
     cv.rect(r.left, y, r.right - r.left, 1, DIM);
     cv.text_in(rc(r.left, y + s(4), r.right - r.left, s(18)), "GPS Disconnect Log", ACCENT, f.mono_b, DT_LEFT);
-    let lines: Vec<String> = g.disc_log().lines().map(str::to_string).collect();
-    draw_lines(cv, RECT { top: y + s(24), ..r }, &lines, scroll, false, FG)
+    draw_lines(cv, RECT { top: y + s(24), ..r }, &sn.gps_log, scroll, false, FG)
 }
 
 // ── About ──────────────────────────────────────────────────────────────────────

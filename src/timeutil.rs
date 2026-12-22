@@ -1,7 +1,9 @@
 //! Wall-clock helpers without a date/time crate.  On Windows local time comes from the
 //! OS time-zone rules; elsewhere (dev/test builds) UTC is used.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dt { pub y: i32, pub mo: u32, pub d: u32, pub h: u32, pub mi: u32, pub s: u32 }
@@ -13,8 +15,24 @@ impl Dt {
     pub fn stamp(&self) -> String { format!("{:04}{:02}{:02}_{:02}{:02}{:02}", self.y, self.mo, self.d, self.h, self.mi, self.s) }
 }
 
+fn wall() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
+
+/// Seconds on a clock that only moves forward: starts at the wall-clock time and is unaffected
+/// when Windows corrects the PC's clock.  Timeouts and durations use this, so a time sync can't
+/// fake a GPS outage, hide a real one, or distort an outage length.  Use `to_unix` to display it.
 pub fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    static START: OnceLock<(Instant, f64)> = OnceLock::new();
+    let (i, w) = START.get_or_init(|| (Instant::now(), wall()));
+    w + i.elapsed().as_secs_f64()
+}
+
+/// Convert a `now()` value to unix seconds on the PC's current clock.
+pub fn to_unix(t: f64) -> i64 {
+    // Only follow real clock changes; tiny drift would make displayed times flicker by a second.
+    static SHIFT: AtomicI64 = AtomicI64::new(0);
+    let real = wall() - now();
+    if (real - SHIFT.load(Ordering::Relaxed) as f64).abs() >= 2.0 { SHIFT.store(real.round() as i64, Ordering::Relaxed); }
+    t as i64 + SHIFT.load(Ordering::Relaxed)
 }
 
 /// Days since 1970-01-01 -> (year, month, day).  (Howard Hinnant's algorithm.)
@@ -60,8 +78,9 @@ pub fn local_from_unix(secs: i64) -> Dt {
 #[cfg(not(any(windows, nwp_check)))]
 pub fn local_from_unix(secs: i64) -> Dt { utc_from_unix(secs) }
 
-pub fn local_now() -> Dt { local_from_unix(now() as i64) }
-pub fn fmt_ts(secs: f64) -> String { local_from_unix(secs as i64).full() }
+pub fn local_now() -> Dt { local_from_unix(wall() as i64) }
+/// Format a `now()` value as local date and time.
+pub fn fmt_ts(t: f64) -> String { local_from_unix(to_unix(t)).full() }
 
 pub fn fmt_dur(sec: f64) -> String {
     let sec = sec.max(0.0) as u64;
@@ -78,6 +97,12 @@ mod tests {
         assert_eq!(utc_from_unix(0).full(), "1970-01-01 00:00:00");
         assert_eq!(utc_from_unix(1_700_000_000).full(), "2023-11-14 22:13:20");
         assert_eq!(utc_from_unix(951_782_400).full(), "2000-02-29 00:00:00");
+    }
+    #[test]
+    fn clock_only_moves_forward() {
+        let a = now();
+        assert!(now() >= a);
+        assert!((to_unix(a) - wall() as i64).abs() <= 1);
     }
     #[test]
     fn dur() {

@@ -85,11 +85,12 @@ pub fn create(layout: &str) -> HWND {
                         WS_POPUP, sw - w - s(20), s(30), w, h, 0, 0, hinstance(), std::ptr::null())
     };
     db(|d| { d.hwnd = hwnd; d.layout = layout.into(); d.items = items; d.size = (w, h); });
-    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetTimer(hwnd, 1, 1000, std::ptr::null()); }
+    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
     hwnd
 }
 
-/// Settings changed: the number of pills may differ, so re-measure and resize.
+/// Engine tick or settings change: re-measure and repaint.  The width depends on the status text
+/// ("…", "Online", "Offline") as well as on the pills, and a strip that is too narrow loses its buttons.
 pub fn refresh() {
     let (hwnd, layout) = db(|d| (d.hwnd, d.layout.clone()));
     if hwnd == 0 { return; }
@@ -101,12 +102,6 @@ pub fn refresh() {
         if changed { SetWindowPos(hwnd, 0, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
-}
-
-/// Engine tick: just repaint (colours changed); sizes only change with the config.
-pub fn invalidate() {
-    let hwnd = db(|d| d.hwnd);
-    if hwnd != 0 { unsafe { InvalidateRect(hwnd, std::ptr::null(), 0); } }
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -141,7 +136,6 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             0
         }
         WM_ERASEBKGND => 1,
-        WM_TIMER => { InvalidateRect(h, std::ptr::null(), 0); 0 }
         WM_NCHITTEST => {
             let mut r = RECT::default();
             GetWindowRect(h, &mut r);
@@ -168,7 +162,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             }
             0
         }
-        WM_DESTROY => { KillTimer(h, 1); db(|d| { if d.hwnd == h { d.hwnd = 0; } }); 0 }
+        WM_DESTROY => { db(|d| { if d.hwnd == h { d.hwnd = 0; } }); 0 }
         _ => DefWindowProcW(h, m, w, l),
     }
 }

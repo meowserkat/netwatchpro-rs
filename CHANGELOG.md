@@ -6,6 +6,62 @@ Versions 1.0.0 – 2.8.1 below are the original Python releases; 3.0.0 is the Ru
 
 ---
 
+## [3.1.0] – Bug, security and performance review
+
+### Security
+- **A single malformed UDP packet could stop GPS monitoring.** Any device on the network could
+  send it; the GPS thread crashed and the status stayed frozen until a restart. GPS text is now
+  handled as plain ASCII, coordinates are range-checked, and the listener survives any error.
+- **Log entries can't be forged** through text received from the network: one entry is one line.
+  Two routers on one subnet no longer write a log line per packet.
+- **Import** now also asks before changing the SMTP port, TLS or certificate checking, the syslog
+  server, or sounds on a network path, and says when the saved SMTP password will be used with a
+  new server.
+- **Installer:** Windows tools are run by full path, so a planted `icacls.exe` next to the setup
+  file can't run as administrator. A custom `/D=` folder outside Program Files is locked down so
+  users can't replace the program. Permission changes no longer follow links placed in `config\`
+  or `logs\`. "Launch now" starts the app with normal instead of administrator rights.
+- Installing the Windows service from a folder outside Program Files asks for confirmation.
+- Log clean-up only deletes NetWatch Pro's own files.
+
+### Fixed
+- **Settings could be lost:** if `config.json` was locked by another program at startup, it was
+  overwritten with defaults. It is now retried and never overwritten unread. UTF-16 files (as
+  written by PowerShell 5) load.
+- **A clock correction in Windows** could cause a false GPS OFFLINE, hide a real one, or distort
+  uptimes and outage lengths. Timing no longer depends on the PC's clock.
+- **mp3/aac alerts** could be cut off as soon as they started, because Windows ties playback to a
+  thread that had already ended.
+- **Silent upgrade reported success when the EXE could not be replaced.** It now retries, then
+  exits with code 2. The Windows service is stopped during an upgrade and started again.
+- **Shortcuts** are created for all users. Under PDQ Deploy they went to the Local System account.
+- User permissions are set correctly on non-English Windows.
+- Save & Apply no longer freezes the window while pings are in flight, and no longer interrupts
+  GPS unless a GPS setting changed.
+- Syslog by server name never started if DNS wasn't ready at logon. It now keeps trying and
+  sends the messages logged meanwhile.
+- Reset Session during an outage made that outage show as lasting decades.
+- The tray icon could be missing after logon. It is now retried.
+- The deskband strip could cut off its buttons once the status text grew.
+- The Public and Internal tabs scroll; targets beyond about 11 were not visible.
+- Sub-millisecond latency shows as "<1 ms" instead of "0 ms".
+- The live log file is no longer deleted after 30 days without entries.
+- With several default routes, the gateway with the lowest metric is used.
+- The service no longer hangs on an invisible message box when the app is already running.
+- `build_installer.bat` returns a proper exit code, and `build.bat` no longer continues with an
+  old EXE when the new one can't be copied.
+
+### Changed (performance)
+- Startup no longer runs `route.exe` when internal targets are already configured, and
+  `config.json` is only written when something changed.
+- Checks keep to the configured interval even when hosts time out, and up to 32 hosts are pinged
+  at once (was batches of 16, each waiting for its slowest host).
+- The monitor sleeps between checks instead of waking 10 times a second. The window only prepares
+  the visible tab, and the deskband repaints only after a check.
+- When many hosts go down at once, at most three beeps are queued.
+
+---
+
 ## [3.0.1] – One-click installer downloads
 
 ### Added

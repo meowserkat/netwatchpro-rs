@@ -1,7 +1,7 @@
-# NetWatch Pro 3.0 – PDQ Deploy Guide
+# NetWatch Pro 3.x – PDQ Deploy Guide
 
-Identical to v2.x: the installer switches, `/CONFIG=` handling, upgrade-in-place and
-config/log preservation on silent uninstall are unchanged.
+The installer switches, `/CONFIG=` handling, upgrade-in-place and config/log preservation on
+silent uninstall work as in v2.x.
 
 | Goal | Command |
 |---|---|
@@ -15,5 +15,11 @@ config/log preservation on silent uninstall are unchanged.
 2. Run as Local System / admin.
 3. Silent install over an older version (including Python 2.x builds) upgrades in place;
    the same `NetWatchPro.exe` name and registry keys are used, and `config\config.json` is kept.
+
+4. Exit code 0 means installed. Exit code 2 means nothing was installed (Windows older than 10,
+   or `NetWatchPro.exe` stayed locked for 10 seconds), so PDQ shows the deployment as failed.
+5. Desktop and Start Menu shortcuts are created for all users of the PC.
+6. With `/D=`, a folder outside Program Files is locked down so that only administrators can
+   change the program. This applies when the folder is new or is named `NetWatchPro`.
 
 No Python or other prerequisite is needed on target machines.

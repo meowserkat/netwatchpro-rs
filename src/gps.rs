@@ -19,7 +19,21 @@ pub const MAX_SENTENCE_LEN: usize = 200;
 const BIND_RETRY_SEC: u64 = 10;
 
 #[derive(Clone, Debug, Default)]
-pub struct Outage { pub start: f64, pub end: f64, pub duration: f64 }
+pub struct Outage { pub start: f64, pub duration: f64 }
+
+/// Record an outage, keeping the list bounded on a link that flaps for weeks.
+pub fn push_outage(v: &mut Vec<Outage>, start: f64, end: f64) {
+    if v.len() >= 500 { v.remove(0); }
+    v.push(Outage { start, duration: end - start });
+}
+
+/// The newest 60 outages as display lines (WAN Log and GPS tabs).
+pub fn outage_lines(v: &[Outage]) -> Vec<String> {
+    let mut out = vec![format!("{:<4} {:<22} {:<14}", "#", "Start", "Duration"), "─".repeat(42)];
+    out.extend(v.iter().rev().take(60).enumerate()
+        .map(|(i, ev)| format!("{:<4} {:<22} {:<14}", i + 1, crate::timeutil::fmt_ts(ev.start), fmt_dur(ev.duration))));
+    out
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct GpsState {
@@ -45,13 +59,6 @@ impl GpsState {
     pub fn lat_str(&self) -> String { self.lat.map(|l| dm(l, 2, "N", "S")).unwrap_or_else(|| "—".into()) }
     pub fn lon_str(&self) -> String { self.lon.map(|l| dm(l, 3, "E", "W")).unwrap_or_else(|| "—".into()) }
     pub fn speed_mph(&self) -> Option<f64> { self.speed_knots.map(|k| (k * 1.15078 * 10.0).round() / 10.0) }
-    pub fn disc_log(&self) -> String {
-        let mut out = format!("{:<4} {:<22} {:<14}\n{}", "#", "Start", "Duration", "─".repeat(42));
-        for (i, ev) in self.disc_events.iter().rev().take(60).enumerate() {
-            out.push_str(&format!("\n{:<4} {:<22} {:<14}", i + 1, crate::timeutil::fmt_ts(ev.start), fmt_dur(ev.duration)));
-        }
-        out
-    }
 }
 
 fn dm(v: f64, deg_width: usize, pos: &str, neg: &str) -> String {
@@ -74,10 +81,14 @@ pub fn parse_coord(value: &str, hemi: &str) -> Option<f64> {
     let v = value.trim();
     let dot = v.find('.')?;
     if dot < 2 { return None; }
-    let deg: f64 = v[..dot - 2].parse().ok().or(if dot == 2 { Some(0.0) } else { None })?;
+    // Digits only: this comes straight off the network, and f64 parsing also accepts "inf" and "nan".
+    if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') { return None; }
+    let deg: f64 = if dot == 2 { 0.0 } else { v[..dot - 2].parse().ok()? };
     let min: f64 = v[dot - 2..].parse().ok()?;
     let mut dd = deg + min / 60.0;
-    if matches!(hemi.trim().to_ascii_uppercase().as_str(), "S" | "W") { dd = -dd; }
+    let hemi = hemi.trim().to_ascii_uppercase();
+    if min >= 60.0 || dd > if matches!(hemi.as_str(), "N" | "S") { 90.0 } else { 180.0 } { return None; }
+    if matches!(hemi.as_str(), "S" | "W") { dd = -dd; }
     Some((dd * 1e6).round() / 1e6)
 }
 
@@ -87,11 +98,12 @@ fn hms(utc: &str) -> Option<String> {
         .then(|| format!("{}:{}:{}", &u[..2], &u[2..4], &u[4..6]))
 }
 
-fn num(s: &str) -> Option<f64> { let t = s.trim(); if t.is_empty() { None } else { t.parse().ok() } }
+fn num(s: &str) -> Option<f64> { let t = s.trim(); if t.is_empty() { None } else { t.parse().ok().filter(|n: &f64| n.is_finite()) } }
 
 /// Cradlepoint joins sentences with ".." (not CR/LF): turn every ".." run into a line break.
 pub fn split_sentences(data: &[u8]) -> Vec<String> {
-    let text: String = data.iter().map(|&b| if b < 0x80 { b as char } else { '\u{fffd}' }).collect();
+    // NMEA is ASCII.  Keeping the text single-byte also keeps every later slice on a char boundary.
+    let text: String = data.iter().map(|&b| if b < 0x80 { b as char } else { '?' }).collect();
     let mut norm = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -112,6 +124,7 @@ pub struct GpsCore {
     sound_online: SoundDef,
     bad_cs_logged: HashSet<String>,
     rogue_logged: HashSet<IpAddr>,
+    devices_logged: HashSet<String>,
     pub on_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
@@ -119,7 +132,7 @@ impl GpsCore {
     pub fn new(cfg: &Config) -> GpsCore {
         GpsCore { state: GpsState::default(), started_at: now(),
                   sound_offline: cfg.gps_sound_offline.clone(), sound_online: cfg.gps_sound_online.clone(),
-                  bad_cs_logged: HashSet::new(), rogue_logged: HashSet::new(), on_change: None }
+                  bad_cs_logged: HashSet::new(), rogue_logged: HashSet::new(), devices_logged: HashSet::new(), on_change: None }
     }
 
     pub fn handle_datagram(&mut self, data: &[u8], src: IpAddr, allowed: &Option<HashSet<IpAddr>>, t: f64) {
@@ -262,7 +275,10 @@ impl GpsCore {
         self.state.last_rx = t;
         let dev: String = f[1].trim().chars().take(48).collect();
         if !dev.is_empty() && self.state.device_id.as_deref() != Some(dev.as_str()) {
-            crate::log_info!("GPS: Cradlepoint device identified: {}", dev);
+            // Two routers on one subnet alternate on every packet: log each device once, not each switch.
+            if self.devices_logged.len() < 20 && self.devices_logged.insert(dev.clone()) {
+                crate::log_info!("GPS: Cradlepoint device identified: {}", dev);
+            }
             self.state.device_id = Some(dev);
         }
         if self.state.utc_time.is_none() { self.state.utc_time = hms(f[2]); }
@@ -275,7 +291,7 @@ impl GpsCore {
             if prev == Some(false) {
                 let started = self.state.down_start.unwrap_or(t);
                 let dur = t - started;
-                self.state.disc_events.push(Outage { start: started, end: t, duration: dur });
+                push_outage(&mut self.state.disc_events, started, t);
                 self.state.down_start = None;
                 crate::log_warn!("GPS ONLINE restored after {}", fmt_dur(dur));
                 crate::sound::play(Some(&self.sound_online));
@@ -317,7 +333,7 @@ fn bind_shared(port: u16) -> std::io::Result<UdpSocket> {
 }
 
 #[derive(Clone, PartialEq)]
-struct Key { enabled: bool, port: u16, src: String }
+struct Key { enabled: bool, port: u16, src: String, timeout: u32 }
 
 pub struct GpsMonitor {
     pub core: Arc<Mutex<GpsCore>>,
@@ -336,12 +352,12 @@ impl GpsMonitor {
         self.core.lock().unwrap_or_else(|e| e.into_inner()).on_change = Some(cb);
     }
 
-    fn key(cfg: &Config) -> Key { Key { enabled: cfg.gps_enabled, port: cfg.gps_udp_port, src: cfg.gps_source_ip.trim().to_string() } }
+    fn key(cfg: &Config) -> Key { Key { enabled: cfg.gps_enabled, port: cfg.gps_udp_port, src: cfg.gps_source_ip.trim().to_string(), timeout: cfg.gps_timeout_sec } }
 
     pub fn start(&self, cfg: &Config) {
         let stop = Arc::new(AtomicBool::new(false)); // a fresh flag per run: an old thread can never be revived
-        *self.stop.lock().unwrap() = Some(stop.clone());
-        *self.active_key.lock().unwrap() = Some(Self::key(cfg));
+        *self.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
+        *self.active_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(Self::key(cfg));
         {
             let mut c = self.core.lock().unwrap_or_else(|e| e.into_inner());
             c.started_at = now();
@@ -352,25 +368,33 @@ impl GpsMonitor {
         let (port, timeout, allowed) = (cfg.gps_udp_port, cfg.gps_timeout_sec.max(3) as f64, parse_allowed(&cfg.gps_source_ip));
         let h = std::thread::Builder::new().name("GpsMonitor".into())
             .spawn(move || run(core, stop, port, timeout, allowed)).ok();
-        *self.thread.lock().unwrap() = h;
+        *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = h;
     }
 
     pub fn stop(&self, join: bool) {
-        if let Some(s) = self.stop.lock().unwrap().take() { s.store(true, Ordering::SeqCst); }
-        let h = self.thread.lock().unwrap().take();
+        if let Some(s) = self.stop.lock().unwrap_or_else(|e| e.into_inner()).take() { s.store(true, Ordering::SeqCst); }
+        let h = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let (true, Some(h)) = (join, h) { let _ = h.join(); }
     }
 
-    /// Hot-reload: history is kept unless the port / source filter / enabled flag changed.
+    /// Hot-reload.  Unchanged reception settings only refresh the sounds, so saving an unrelated
+    /// setting doesn't interrupt GPS.  History is reset when the port, filter or enabled flag changes.
     pub fn reconfigure(&self, cfg: &Config) {
-        let changed = self.active_key.lock().unwrap().as_ref() != Some(&Self::key(cfg));
+        let (old, new) = (self.active_key.lock().unwrap_or_else(|e| e.into_inner()).clone(), Self::key(cfg));
+        if cfg.gps_enabled && old.as_ref() == Some(&new) {
+            let mut c = lock(&self.core);
+            c.sound_offline = cfg.gps_sound_offline.clone();
+            c.sound_online = cfg.gps_sound_online.clone();
+            return;
+        }
         self.stop(true);
-        if changed {
-            let mut c = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        if old.map(|o| Key { timeout: new.timeout, ..o }).as_ref() != Some(&new) {
+            let mut c = lock(&self.core);
             let cb = c.on_change.take();
             *c = GpsCore::new(cfg);
             c.on_change = cb;
         }
+        *self.active_key.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if cfg.gps_enabled { self.start(cfg); }
     }
 }
@@ -400,14 +424,21 @@ fn run(core: Arc<Mutex<GpsCore>>, stop: Arc<AtomicBool>, port: u16, timeout: f64
     };
     crate::log_info!("GPS monitoring started on UDP port {}{}", port, extra);
 
-    let mut buf = [0u8; 4096];
+    let mut buf = vec![0u8; 65_536]; // a full datagram: Windows reports a truncated one as an error
     while !stop.load(Ordering::SeqCst) {
-        match sock.recv_from(&mut buf) {
-            Ok((n, addr)) => lock(&core).handle_datagram(&buf[..n], addr.ip(), &allowed, now()),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(200)), // transient socket error: don't spin
+        let got = sock.recv_from(&mut buf);
+        // Input comes from the network: whatever it contains, keep listening.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut c = lock(&core);
+            if let Ok((n, addr)) = &got { c.handle_datagram(&buf[..*n], addr.ip(), &allowed, now()); }
+            c.check_offline(timeout, now());
+        }));
+        if r.is_err() { crate::log_error!("GPS: error while reading a packet (recovered)"); }
+        match got {
+            Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                std::thread::sleep(Duration::from_millis(200)), // transient socket error: don't spin
+            _ => {}
         }
-        lock(&core).check_offline(timeout, now());
     }
 }
 
@@ -495,7 +526,7 @@ mod tests {
         assert_eq!(g.state.online, Some(true));
         assert_eq!(g.state.disc_events.len(), 1);
         assert!((g.state.disc_events[0].duration - 30.0).abs() < 1e-9, "outage starts at the last good fix");
-        assert!(g.state.disc_log().contains("30s"));
+        assert!(outage_lines(&g.state.disc_events).join("\n").contains("30s"));
     }
 
     #[test]
@@ -530,6 +561,36 @@ mod tests {
         assert_eq!(g.state.last_rx, 0.0);
         let many = "$PCPTI,A,1,1\n".repeat(100);
         assert_eq!(split_sentences(many.as_bytes()).len(), MAX_SENTENCES);
+    }
+
+    #[test]
+    fn coordinates_are_range_checked() {
+        assert_eq!(parse_coord("4209.152339", "N"), Some(42.152539));
+        assert_eq!(parse_coord("00830.0", "W"), Some(-8.5));
+        for (v, h) in [("9100.0", "N"), ("18100.0", "E"), ("4260.0", "N"), ("infinf.0", "N"), ("-4209.1", "N"), (".5", "N"), ("", "")] {
+            assert_eq!(parse_coord(v, h), None, "{} {}", v, h);
+        }
+        assert_eq!(num("nan"), None);
+    }
+
+    #[test]
+    fn malformed_bytes_never_panic() {
+        // One such broadcast used to kill the listener thread and freeze the GPS status.
+        for pkt in [&b"$GPRMC,1,A,\xff.0,N,\xff.0,W,0,0"[..], b"$\xffGG,1,2", b"$GPRMC,1,A,1\xff2.5,N,\xff\xff.1,W,\xff,\xff",
+                    b"$GPGGA,\xff\xff\xff\xff,\xff.,N,.,W,1,1,1,\xff", b"$*\xff", b"$", b"$,,,,", b"$PCPTI,\xff,\xff\xff\xff\xff\xff\xff"] {
+            let mut g = core();
+            g.handle_datagram(pkt, ip("1.1.1.1"), &None, 1.0);
+            assert_eq!(g.state.online, None);
+        }
+        // Cheap deterministic fuzz: mutate real sentences.
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for _ in 0..20_000 {
+            let mut d = REAL.to_vec();
+            for _ in 0..1 + rnd() % 6 { let i = rnd() as usize % d.len(); d[i] = rnd() as u8; }
+            let d: Vec<u8> = d.into_iter().filter(|b| *b != b'*').collect(); // no checksum: reaches the parser
+            core().handle_datagram(&d, ip("1.1.1.1"), &None, 1.0);
+        }
     }
 
     #[test]

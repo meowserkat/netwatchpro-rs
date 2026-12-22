@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub struct Paths { pub app_dir: PathBuf, pub cfg_dir: PathBuf, pub log_dir: PathBuf, pub config_file: PathBuf }
+pub struct Paths { pub log_dir: PathBuf, pub config_file: PathBuf }
 
 static PATHS: OnceLock<Paths> = OnceLock::new();
 
@@ -29,7 +29,7 @@ fn make(app: PathBuf) -> Option<Paths> {
     let writable = std::fs::create_dir_all(&cfg_dir).and_then(|_| std::fs::create_dir_all(&log_dir)).is_ok()
         && std::fs::OpenOptions::new().create(true).append(true).open(cfg_dir.join(".write_test")).is_ok();
     let _ = std::fs::remove_file(cfg_dir.join(".write_test"));
-    writable.then(|| Paths { config_file: cfg_dir.join("config.json"), app_dir: app, cfg_dir, log_dir })
+    writable.then(|| Paths { config_file: cfg_dir.join("config.json"), log_dir })
 }
 
 pub fn init() -> &'static Paths {
@@ -39,8 +39,4 @@ pub fn init() -> &'static Paths {
             make(base)
         }).expect("cannot create a writable config/log folder")
     })
-}
-
-pub fn init_at(dir: PathBuf) -> &'static Paths {
-    PATHS.get_or_init(|| make(dir).expect("cannot create test folders"))
 }

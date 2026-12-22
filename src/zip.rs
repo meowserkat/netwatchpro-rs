@@ -3,19 +3,21 @@
 
 use std::io::{self, Write};
 
-fn crc_table() -> [u32; 256] {
+const fn crc_table() -> [u32; 256] {
     let mut t = [0u32; 256];
-    for i in 0..256u32 {
-        let mut c = i;
-        for _ in 0..8 { c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; }
-        t[i as usize] = c;
+    let mut i = 0;
+    while i < 256 {
+        let (mut c, mut bit) = (i as u32, 0);
+        while bit < 8 { c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; bit += 1; }
+        t[i] = c;
+        i += 1;
     }
     t
 }
+static CRC: [u32; 256] = crc_table();
 
 pub fn crc32(data: &[u8]) -> u32 {
-    let t = crc_table();
-    !data.iter().fold(!0u32, |c, &b| t[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+    !data.iter().fold(!0u32, |c, &b| CRC[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
 }
 
 fn dos_time(dt: &crate::timeutil::Dt) -> (u16, u16) {

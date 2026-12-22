@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::engine::Engine;
 use crate::gps::GpsMonitor;
 use crate::win32::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const APP_NAME: &str = "NetWatch Pro";
@@ -20,6 +21,9 @@ pub struct App {
     pub engine: Arc<Engine>,
     pub gps: Arc<GpsMonitor>,
     pub hostname: String,
+    /// False while config.json could not be read and we run on defaults: only an explicit Save or
+    /// Import may then replace it, not a remembered window layout.
+    pub cfg_on_disk: AtomicBool,
 }
 
 static APP: OnceLock<Arc<App>> = OnceLock::new();
@@ -36,6 +40,7 @@ pub fn apply_config(new: Config) -> Result<(), String> {
     let a = app();
     let p = crate::paths::paths();
     crate::config::save(&p.config_file, &new).map_err(|e| format!("could not save config.json: {}", e))?;
+    a.cfg_on_disk.store(true, Ordering::SeqCst);
     *a.cfg.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
     crate::logging::configure(new.log_to_file, new.log_to_syslog.then(|| (new.syslog_host.as_str(), new.syslog_port)), new.log_max_mb);
     a.engine.reconfigure(&new);
@@ -49,7 +54,7 @@ pub fn save_layout(layout: &str) {
     let mut c = cfg();
     if c.last_layout == layout { return; }
     c.last_layout = layout.into();
-    let _ = crate::config::save(&crate::paths::paths().config_file, &c);
+    if app().cfg_on_disk.load(Ordering::SeqCst) { let _ = crate::config::save(&crate::paths::paths().config_file, &c); }
     *app().cfg.lock().unwrap_or_else(|e| e.into_inner()) = c;
 }
 
@@ -102,6 +107,9 @@ pub fn lat_color(ms: Option<f64>) -> COLORREF {
     match ms { None => DIM, Some(m) if m < 60.0 => GREEN, Some(m) if m < 150.0 => AMBER, _ => RED }
 }
 
+/// "<1" for sub-millisecond replies (the ping API only counts whole milliseconds).
+pub fn fmt_ms(ms: f64) -> String { if ms < 1.0 { "<1".into() } else { format!("{:.0}", ms) } }
+
 pub fn client_size(h: HWND) -> (i32, i32) {
     let mut r = RECT::default();
     unsafe { GetClientRect(h, &mut r); }
@@ -128,6 +136,9 @@ pub fn register_class(name: &str, proc_: WNDPROC, bg: isize, cursor: bool) {
 /// show its window, and the user is told).
 pub fn claim_single_instance() -> bool {
     if acquire_single_instance("Global\\NetWatchPro_SingleInstance") { return true; }
+    // As a service, a message box would wait forever for a click nobody can make.  Just end; NSSM
+    // starts the service again and it takes over once the other copy is closed.
+    if is_service_session() { return false; }
     unsafe {
         let hwnd = FindWindowW(wide("NetWatchProMain").as_ptr(), std::ptr::null());
         if hwnd != 0 { PostMessageW(hwnd, WM_APP + 9, 0, 0); } // ask the running instance to show itself

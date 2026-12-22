@@ -256,54 +256,90 @@ fn parse_targets(arr: &[Value], internal: bool) -> Vec<Target> {
 
 // ── Load / save ────────────────────────────────────────────────────────────────
 
-pub struct Loaded { pub cfg: Config, pub warning: Option<String> }
+pub struct Loaded {
+    pub cfg: Config,
+    pub warning: Option<String>,
+    /// False when an existing config.json could not be read: saving now would overwrite it with defaults.
+    pub can_save: bool,
+}
 
-pub fn load(path: &Path, gateway: &str) -> Loaded {
-    let base = Config::default_with_gateway(gateway);
-    let text = match std::fs::read(path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(_) => return Loaded { cfg: base, warning: None },
+/// Text of a config file.  Notepad and PowerShell 5 (`Out-File`, `>`) may write UTF-16.
+pub fn decode_text(b: &[u8]) -> String {
+    let utf16 = |conv: fn([u8; 2]) -> u16| {
+        let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| conv([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u)
     };
-    match crate::json::parse(&text) {
-        Ok(v) if v.is_obj() => Loaded { cfg: Config::from_value(&v, &base), warning: None },
+    match b {
+        [0xFF, 0xFE, ..] => utf16(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => utf16(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(b).into_owned(),
+    }
+}
+
+/// `gateway` is only called when the file doesn't list internal targets (looking it up runs a
+/// Windows command, which is too slow to do on every start).
+pub fn load(path: &Path, gateway: impl FnOnce() -> String) -> Loaded {
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+                return Loaded { cfg: Config::default_with_gateway(&gateway()), warning: None, can_save: true },
+            // Typically an antivirus or backup program holding the file for a moment.
+            Err(_) if tries < 10 => { tries += 1; std::thread::sleep(std::time::Duration::from_millis(200)); }
+            Err(e) => return Loaded { cfg: Config::default_with_gateway(&gateway()), can_save: false,
+                warning: Some(format!("config.json could not be read ({}); running on defaults, the file was left alone", e)) },
+        }
+    };
+    match crate::json::parse(&decode_text(&bytes)) {
+        Ok(v) if v.is_obj() => {
+            let gw = if v.get("internal_targets").and_then(|x| x.as_arr()).is_some() { String::new() } else { gateway() };
+            Loaded { cfg: Config::from_value(&v, &Config::default_with_gateway(&gw)), warning: None, can_save: true }
+        }
         other => {
             let why = match other { Err(e) => e, _ => "top level of config.json is not an object".into() };
             // main() re-saves immediately, so keep the unreadable file instead of wiping every setting.
             let stamp = crate::timeutil::local_now().stamp().replace('_', "-");
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let bad = path.with_file_name(format!("{}.bad-{}", name, stamp));
-            let warning = match std::fs::copy(path, &bad) {
-                Ok(_) => format!("config.json unreadable ({}); defaults used, original kept as {}", why,
-                                 bad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                Err(_) => format!("config.json unreadable ({}); defaults used", why),
-            };
-            Loaded { cfg: base, warning: Some(warning) }
+            let kept = std::fs::copy(path, &bad).is_ok();
+            let warning = if kept {
+                format!("config.json unreadable ({}); defaults used, original kept as {}", why,
+                        bad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            } else { format!("config.json unreadable ({}); running on defaults, the file was left alone", why) };
+            Loaded { cfg: Config::default_with_gateway(&gateway()), warning: Some(warning), can_save: kept }
         }
     }
 }
 
 /// Write atomically (temp file + rename) so a crash or power loss can't truncate config.json.
+/// Does nothing when the file already holds exactly these settings.
 pub fn save(path: &Path, cfg: &Config) -> std::io::Result<()> {
     use std::io::Write;
+    let text = cfg.to_value().to_pretty();
+    if std::fs::read(path).is_ok_and(|b| b == text.as_bytes()) { return Ok(()); }
     let mut tmp: PathBuf = path.to_path_buf();
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".tmp");
     tmp.set_file_name(name);
-    {
+    let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(cfg.to_value().to_pretty().as_bytes())?;
-        f.sync_all()?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    // rename() replaces an existing file on Windows too, but fails while another program has it open.
+    let mut res = written.and_then(|_| std::fs::rename(&tmp, path));
+    for _ in 0..4 {
+        if res.is_ok() || !tmp.exists() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        res = std::fs::rename(&tmp, path);
     }
-    replace_file(&tmp, path)
+    if res.is_err() { let _ = std::fs::remove_file(&tmp); } // it may contain the SMTP password
+    res
 }
 
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    // std::fs::rename replaces an existing file on both Unix and Windows (MoveFileExW REPLACE_EXISTING).
-    std::fs::rename(from, to)
-}
-
-/// Import: merge a user-chosen JSON over the running config.  Returns the new config and the
-/// log-destination keys the file changes (caller asks the user to confirm those).
+/// Import: merge a user-chosen JSON over the running config.  Returns the new config and every
+/// change to where data is sent or how it is protected (caller asks the user to confirm those).
 pub fn import_preview(imported: &Value, cur: &Config) -> Result<(Config, Vec<(String, String)>), String> {
     if !imported.is_obj() { return Err("This file is not a NetWatch Pro configuration.".into()); }
     let mut merged = Config::from_value(imported, cur);
@@ -311,15 +347,24 @@ pub fn import_preview(imported: &Value, cur: &Config) -> Result<(Config, Vec<(St
     if imported.get("log_submit").and_then(|l| l.get("smtp_password")).and_then(|p| p.as_str()).unwrap_or("").is_empty() {
         merged.log_submit.smtp_password = cur.log_submit.smtp_password.clone();
     }
-    let new_ls = imported.get("log_submit");
-    let mut changed = Vec::new();
-    for k in ["unc_path", "smtp_host", "smtp_to", "smtp_from", "smtp_user"] {
-        if let Some(nv) = new_ls.and_then(|l| l.get(k)).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
-            let old = match k { "unc_path" => &cur.log_submit.unc_path, "smtp_host" => &cur.log_submit.smtp_host,
-                "smtp_to" => &cur.log_submit.smtp_to, "smtp_from" => &cur.log_submit.smtp_from, _ => &cur.log_submit.smtp_user };
-            if nv != old { changed.push((k.to_string(), nv.to_string())); }
-        }
-    }
+    let facts = |c: &Config| -> Vec<(&'static str, String)> {
+        let l = &c.log_submit;
+        let mut v = vec![
+            ("unc_path", l.unc_path.clone()), ("smtp_host", l.smtp_host.clone()), ("smtp_port", l.smtp_port.to_string()),
+            ("smtp_tls", l.smtp_tls.to_string()), ("smtp_verify_tls", l.smtp_verify_tls.to_string()),
+            ("smtp_to", l.smtp_to.clone()), ("smtp_from", l.smtp_from.clone()), ("smtp_user", l.smtp_user.clone()),
+            ("syslog server", if c.log_to_syslog { format!("{}:{}", c.syslog_host, c.syslog_port) } else { String::new() }),
+        ];
+        // Opening a sound on a network path signs this PC in to that server.
+        let sounds = [&c.wan_sound_offline, &c.wan_sound_online, &c.gps_sound_offline, &c.gps_sound_online].into_iter()
+            .chain(c.internal_targets.iter().flat_map(|t| t.sound_down.iter().chain(t.sound_up.iter())));
+        let mut net: Vec<&str> = sounds.map(|s| s.wav.as_str()).filter(|w| w.starts_with("\\\\") || w.starts_with("//")).collect();
+        net.sort(); net.dedup();
+        v.push(("network sound files", net.join(", ")));
+        v
+    };
+    let changed = facts(cur).into_iter().zip(facts(&merged)).filter(|(a, b)| a.1 != b.1)
+        .map(|(_, (k, v))| (k.to_string(), if v.is_empty() { "(none)".into() } else { v })).collect();
     Ok((merged, changed))
 }
 
@@ -367,17 +412,45 @@ mod tests {
         assert_eq!(changed, vec![("smtp_host".to_string(), "evil.example".to_string())]);
     }
     #[test]
+    fn import_confirms_every_risky_change() {
+        let mut cur = Config::default_with_gateway("1.1.1.1");
+        cur.log_submit.smtp_host = "mail.a".into();
+        let preview = |s: &str| import_preview(&json::parse(s).unwrap(), &cur).unwrap().1;
+        let one = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert_eq!(preview(r#"{"check_interval_sec":9}"#), vec![]);
+        assert_eq!(preview(r#"{"log_submit":{"smtp_verify_tls":false}}"#), one("smtp_verify_tls", "false"));
+        assert_eq!(preview(r#"{"log_submit":{"smtp_host":""}}"#), one("smtp_host", "(none)"));
+        assert_eq!(preview(r#"{"log_to_syslog":true,"syslog_host":"evil"}"#), one("syslog server", "evil:514"));
+        assert_eq!(preview(r#"{"wan_sound_offline":{"wav":"\\\\evil\\a.wav"}}"#), one("network sound files", "\\\\evil\\a.wav"));
+    }
+    #[test]
+    fn utf16_config_loads() {
+        let src = "{\"check_interval_sec\": 7}";
+        let mut le = vec![0xFF, 0xFE]; le.extend(src.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xFE, 0xFF]; be.extend(src.encode_utf16().flat_map(u16::to_be_bytes));
+        for b in [le, be, src.as_bytes().to_vec()] { assert_eq!(decode_text(&b), src); }
+    }
+    #[test]
+    fn unreadable_file_is_never_overwritten() {
+        // A directory in its place: exists but can't be read as a file, like a locked file on Windows.
+        let p = std::env::temp_dir().join(format!("nwp_locked_{}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        let l = load(&p, || "1.2.3.4".into());
+        assert!(!l.can_save && l.warning.is_some());
+        std::fs::remove_dir_all(&p).ok();
+    }
+    #[test]
     fn corrupt_file_backed_up_and_save_atomic() {
         let dir = std::env::temp_dir().join(format!("nwp_cfg_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("config.json");
         std::fs::write(&p, "{ not json").unwrap();
-        let l = load(&p, "1.2.3.4");
+        let l = load(&p, || "1.2.3.4".into());
         assert!(l.warning.unwrap().contains(".bad-"));
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".bad-")));
         save(&p, &l.cfg).unwrap();
         assert!(!dir.join("config.json.tmp").exists());
-        assert_eq!(load(&p, "x").cfg, l.cfg);
+        assert_eq!(load(&p, || unreachable!("gateway lookup not needed")).cfg, l.cfg);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

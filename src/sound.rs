@@ -50,15 +50,19 @@ pub fn play_sync(sd: &SoundDef) {
 mod imp {
     use super::*;
     use crate::win32::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static NEWEST: AtomicU32 = AtomicU32::new(0); // number of the latest mp3/aac request
+    static BEEPS: AtomicU32 = AtomicU32::new(0); // presets playing or queued
     static MCI_LOCK: Mutex<()> = Mutex::new(()); // the MCI alias is shared: serialise open/close/play
     static BEEP_LOCK: Mutex<()> = Mutex::new(()); // Beep() blocks: keep patterns from interleaving
     const ALIAS: &str = "nwp_notify";
 
-    fn mci(cmd: &str) -> u32 {
+    fn mci(cmd: &str) -> Option<String> {
         let w = wide(cmd);
         let mut buf = [0u16; 128];
-        unsafe { mciSendStringW(w.as_ptr(), buf.as_mut_ptr(), 127, 0) }
+        (unsafe { mciSendStringW(w.as_ptr(), buf.as_mut_ptr(), 127, 0) } == 0).then(|| from_wide(&buf))
     }
 
     pub fn play_file(path: &str) -> bool {
@@ -67,17 +71,27 @@ mod imp {
             let w = wide(path);
             return unsafe { PlaySoundW(w.as_ptr(), 0, SND_FILENAME | SND_ASYNC) } != 0;
         }
+        // MCI ties a sound to the thread that opened it and cuts it off when that thread ends, so stay
+        // here until it finishes.  A newer sound takes over at once.
+        let me = NEWEST.fetch_add(1, Ordering::SeqCst) + 1;
         let _g = MCI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        mci(&format!("close {}", ALIAS));
+        if NEWEST.load(Ordering::SeqCst) != me { return true; }
         let q = path.replace('"', "");
-        let opened = mci(&format!("open \"{}\" type mpegvideo alias {}", q, ALIAS)) == 0
-            || mci(&format!("open \"{}\" alias {}", q, ALIAS)) == 0;
-        opened && mci(&format!("play {}", ALIAS)) == 0
+        if mci(&format!("open \"{}\" type mpegvideo alias {}", q, ALIAS)).or_else(|| mci(&format!("open \"{}\" alias {}", q, ALIAS))).is_none() { return false; }
+        mci(&format!("set {} time format milliseconds", ALIAS));
+        let ms = mci(&format!("status {} length", ALIAS)).and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(10_000);
+        let ok = mci(&format!("play {}", ALIAS)).is_some();
+        let (t0, len) = (Instant::now(), Duration::from_millis(ms + 300));
+        while ok && t0.elapsed() < len && NEWEST.load(Ordering::SeqCst) == me { std::thread::sleep(Duration::from_millis(50)); }
+        mci(&format!("close {}", ALIAS));
+        ok
     }
 
     pub fn system_beep() { let _g = BEEP_LOCK.lock().unwrap_or_else(|e| e.into_inner()); unsafe { MessageBeep(0); } }
 
     pub fn play_preset(k: Preset) {
+        // When a switch dies every host behind it goes down at once: a few beeps say it, not one each.
+        if BEEPS.fetch_add(1, Ordering::SeqCst) >= 3 { BEEPS.fetch_sub(1, Ordering::SeqCst); return; }
         let _g = BEEP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             match k {
@@ -87,6 +101,7 @@ mod imp {
                 _ => {}
             }
         }
+        BEEPS.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

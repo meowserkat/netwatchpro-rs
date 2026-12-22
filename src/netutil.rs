@@ -9,8 +9,7 @@ const NO_WINDOW: u32 = 0x0800_0000;
 /// directory or a user-writable PATH entry.
 pub fn sys32(exe: &str) -> std::path::PathBuf {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let p = std::path::Path::new(&root).join("System32").join(exe);
-    if p.is_file() { p } else { std::path::PathBuf::from(exe) }
+    std::path::Path::new(&root).join("System32").join(exe)
 }
 
 /// Run a command with no console window flash; returns stdout.
@@ -49,16 +48,18 @@ pub fn run_status(mut cmd: std::process::Command) -> (bool, String) {
 }
 
 pub fn parse_route_print(out: &str) -> Option<String> {
-    // "  0.0.0.0   0.0.0.0   192.168.1.1   192.168.1.50   35"
+    // "  0.0.0.0   0.0.0.0   192.168.1.1   192.168.1.50   35"  (last column: metric, lowest wins)
+    let mut best: Option<(u32, String)> = None;
     for line in out.lines() {
         let t: Vec<&str> = line.split_whitespace().collect();
         if t.len() >= 3 && t[0] == "0.0.0.0" && t[1] == "0.0.0.0" {
             if let Ok(IpAddr::V4(ip)) = t[2].parse::<IpAddr>() {
-                if !ip.is_loopback() && !ip.is_unspecified() { return Some(ip.to_string()); }
+                let metric = t.get(4).and_then(|m| m.parse().ok()).unwrap_or(u32::MAX);
+                if !ip.is_loopback() && !ip.is_unspecified() && best.as_ref().map_or(true, |b| metric < b.0) { best = Some((metric, ip.to_string())); }
             }
         }
     }
-    None
+    best.map(|b| b.1)
 }
 
 pub fn parse_ipconfig(out: &str) -> Option<String> {
@@ -121,8 +122,9 @@ pub fn public_ip() -> Option<String> {
     use std::net::ToSocketAddrs;
     use std::time::Duration;
     let host = "api.ipify.org";
-    let addr = (host, 443).to_socket_addrs().ok()?.next()?;
-    let tcp = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).ok()?;
+    // Try each address: the first may be IPv6 on a network where IPv6 doesn't work.
+    let tcp = (host, 443).to_socket_addrs().ok()?.take(4)
+        .find_map(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(5)).ok())?;
     tcp.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     tcp.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut tls = native_tls::TlsConnector::new().ok()?.connect(host, tcp).ok()?; // verifies the certificate + hostname
@@ -142,6 +144,8 @@ mod tests {
     fn gateway_parsing() {
         let rp = "Network Destination Netmask Gateway Interface Metric\n   0.0.0.0   0.0.0.0   192.168.50.1   192.168.50.23   25\n  127.0.0.0 255.0.0.0 On-link 127.0.0.1 331";
         assert_eq!(parse_route_print(rp).as_deref(), Some("192.168.50.1"));
+        let two = "0.0.0.0 0.0.0.0 10.8.0.1 10.8.0.2 500\n0.0.0.0 0.0.0.0 192.168.1.1 192.168.1.5 35";
+        assert_eq!(parse_route_print(two).as_deref(), Some("192.168.1.1"), "lowest metric wins");
         assert_eq!(parse_ipconfig("   Default Gateway . . . . . . . . . : 10.1.2.254").as_deref(), Some("10.1.2.254"));
         assert_eq!(parse_ipconfig("   Default Gateway . . . . . . . . . : 0.0.0.0"), None);
     }

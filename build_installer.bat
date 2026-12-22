@@ -90,12 +90,14 @@ if not exist "dist" mkdir dist
 echo.
 echo [6/6] Building installer for version !APP_VERSION!...
 echo.
+if exist "dist\NetWatchProSetup.exe" del /q "dist\NetWatchProSetup.exe"
 echo ---- NSIS OUTPUT START ----
 "!MAKENSIS!" !NSIS_FLAGS! NetWatchProInstaller.nsi
+set "NSIS_RC=!errorlevel!"
 echo ---- NSIS OUTPUT END ----
 echo.
 
-if errorlevel 1 (
+if not "!NSIS_RC!"=="0" (
     echo  ERROR: NSIS compilation failed. See output above.
     goto :fail
 )
@@ -123,15 +125,17 @@ echo     * Register in Add/Remove Programs with uninstaller
 echo ============================================================
 echo.
 explorer dist
-goto :end
+echo.
+pause
+endlocal
+exit /b 0
 
 :fail
 echo.
 echo ============================================================
 echo   BUILD FAILED
 echo ============================================================
-
-:end
 echo.
 pause
 endlocal
+exit /b 1

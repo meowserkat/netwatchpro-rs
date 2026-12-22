@@ -51,15 +51,6 @@ impl Canvas {
             DeleteObject(b); DeleteObject(p);
         }
     }
-    pub fn round(&self, r: RECT, c: COLORREF, radius: i32) {
-        unsafe {
-            let (b, p) = (CreateSolidBrush(c), CreatePen(PS_SOLID, 1, c));
-            let (ob, op) = (SelectObject(self.dc, b), SelectObject(self.dc, p));
-            RoundRect(self.dc, r.left, r.top, r.right, r.bottom, radius, radius);
-            SelectObject(self.dc, ob); SelectObject(self.dc, op);
-            DeleteObject(b); DeleteObject(p);
-        }
-    }
     /// Clip subsequent drawing to `r`; pass the returned token to `unclip`.
     pub fn clip(&self, r: RECT) -> i32 { unsafe { let t = SaveDC(self.dc); IntersectClipRect(self.dc, r.left, r.top, r.right, r.bottom); t } }
     pub fn unclip(&self, token: i32) { unsafe { RestoreDC(self.dc, token); } }

@@ -208,6 +208,8 @@ extern "system" {
 extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetLastError() -> u32;
+    pub fn GetCurrentProcessId() -> u32;
+    pub fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
     pub fn CloseHandle(h: HANDLE) -> i32;
     pub fn CreateMutexW(attrs: *const c_void, initial_owner: i32, name: *const u16) -> HANDLE;
     pub fn Beep(freq: u32, ms: u32) -> i32;
@@ -342,11 +344,12 @@ pub fn reg_set_string(root: HKEY, key: &str, name: &str, value: &str) -> bool {
     }
 }
 
-/// Ok(true) = deleted, Ok(false) = value wasn't there.
+/// True when the value is gone afterwards, including when it never existed.
 pub fn reg_delete_value(root: HKEY, key: &str, name: &str) -> bool {
     unsafe {
         let mut k: HKEY = 0;
-        if RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_SET_VALUE, &mut k) != 0 { return false; }
+        let open = RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_SET_VALUE, &mut k);
+        if open != 0 { return open == 2; }
         let r = RegDeleteValueW(k, wide(name).as_ptr());
         RegCloseKey(k);
         r == 0 || r == 2 // 2 = ERROR_FILE_NOT_FOUND: already absent
@@ -354,6 +357,12 @@ pub fn reg_delete_value(root: HKEY, key: &str, name: &str) -> bool {
 }
 
 pub fn reg_has_value(root: HKEY, key: &str, name: &str) -> bool { reg_get_string(root, key, name).is_some() }
+
+/// True when running as a Windows service: nobody can see a window or answer a message box there.
+pub fn is_service_session() -> bool {
+    let mut sid = u32::MAX;
+    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) != 0 && sid == 0 }
+}
 
 /// Single-instance guard: returns false when another instance already owns the mutex.
 pub fn acquire_single_instance(name: &str) -> bool {
@@ -400,8 +409,13 @@ pub fn bind_udp_reuse(port: u16) -> std::io::Result<std::net::UdpSocket> {
         if s == usize::MAX { return Err(std::io::Error::from_raw_os_error(WSAGetLastError())); }
         let one: i32 = 1;
         let optp = &one as *const i32 as *const u8;
-        setsockopt(s, 0xFFFF, 4, optp, 4);    // SOL_SOCKET, SO_REUSEADDR
-        setsockopt(s, 0xFFFF, 0x20, optp, 4); // SO_BROADCAST
+        // SOL_SOCKET: SO_REUSEADDR, SO_BROADCAST.  Without them the bind would lock the CAD software
+        // out of the port, so treat a failure as an error (the caller retries).
+        if setsockopt(s, 0xFFFF, 4, optp, 4) != 0 || setsockopt(s, 0xFFFF, 0x20, optp, 4) != 0 {
+            let e = std::io::Error::from_raw_os_error(WSAGetLastError());
+            closesocket(s);
+            return Err(e);
+        }
         let mut sa = [0u8; 16];
         sa[0] = 2;                              // AF_INET
         sa[2..4].copy_from_slice(&port.to_be_bytes());

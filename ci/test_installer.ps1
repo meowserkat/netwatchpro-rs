@@ -31,12 +31,14 @@ function InstalledVersion {
 function StopApp {
     Get-Process NetWatchPro -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process -Timeout 20
 }
+$shortcuts = @("$env:PUBLIC\Desktop\NetWatch Pro.lnk", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\NetWatch Pro\NetWatch Pro.lnk")
 function Uninstall([string] $dir) {
     Run (Join-Path $dir 'Uninstall.exe') '/S'
     # The uninstaller hands over to a copy of itself in TEMP and returns at once.
     for ($i = 0; $i -lt 60 -and ((Test-Path "$dir\NetWatchPro.exe") -or (InstalledVersion)); $i++) { Start-Sleep -Milliseconds 500 }
     Check (-not (Test-Path "$dir\NetWatchPro.exe")) 'program removed'
     Check (-not (InstalledVersion)) 'removed from Apps & Features'
+    Check (-not ($shortcuts | Where-Object { Test-Path $_ })) 'shortcuts removed'
 }
 
 Write-Host '== Silent install'
@@ -46,6 +48,8 @@ Check ((InstalledVersion) -eq $Version) "Apps & Features shows $Version"
 Check (((icacls "$default\config") -join ' ') -match 'BUILTIN\\Users:\(OI\)\(CI\)\(M\)') 'users can change settings'
 $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$default\NetWatchPro.exe"))
 Check ($bytes -notmatch 'VCRUNTIME140') 'needs no Visual C++ runtime'
+
+Check (-not ($shortcuts | Where-Object { -not (Test-Path $_) })) 'shortcuts made for all users'
 
 Write-Host '== First start'
 Start-Process "$default\NetWatchPro.exe"
@@ -58,6 +62,26 @@ Check ([bool](Get-Process NetWatchPro -ErrorAction SilentlyContinue)) 'still run
 $panic = Get-ChildItem "$default\logs" -File | Select-String 'PANIC'
 Check (-not $panic) "no crash in the log $panic"
 
+Write-Host '== GPS port is shared, and a malformed packet does no harm'
+# Stands in for the CAD software: a second listener on the same port.
+$cad = [Net.Sockets.UdpClient]::new()
+$cad.Client.SetSocketOption('Socket', 'ReuseAddress', $true)
+$cad.Client.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, 17335))
+$cad.Client.ReceiveTimeout = 5000
+$router = [Net.Sockets.UdpClient]::new()
+$router.EnableBroadcast = $true
+$to = [Net.IPEndPoint]::new([Net.IPAddress]::Broadcast, 17335)
+$bad = [Text.Encoding]::Latin1.GetBytes("`$GPRMC,1,A,$([char]255).0,N,$([char]255).0,W,0,0")
+$fix = [Text.Encoding]::ASCII.GetBytes('$GPRMC,164201.00,A,4209.152339,N,08758.091740,W,0.0,116.5,220726,2.1,W,A,V*45..$PCPTI,IBR900-236,164201,164201*08')
+[void] $router.Send($bad, $bad.Length, $to)
+Start-Sleep 1
+[void] $router.Send($fix, $fix.Length, $to)
+$from = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+Check ($cad.Receive([ref] $from).Length -eq $bad.Length -and $cad.Receive([ref] $from).Length -eq $fix.Length) 'other software on the port gets every packet'
+Start-Sleep 1
+Check ([bool](Get-ChildItem "$default\logs" -File | Select-String 'signal acquired')) 'GPS fix received after the malformed packet'
+$cad.Dispose(); $router.Dispose()
+
 Write-Host '== Silent upgrade over a running copy'
 $json = Get-Content $config -Raw | ConvertFrom-Json
 $json.check_interval_sec = 17
@@ -65,6 +89,13 @@ $json | ConvertTo-Json -Depth 20 | Set-Content $config -Encoding utf8NoBOM
 Run $Setup '/S'
 Check (-not (Get-Process NetWatchPro -ErrorAction SilentlyContinue)) 'running copy closed'
 Check ((Get-Content $config -Raw | ConvertFrom-Json).check_interval_sec -eq 17) 'settings kept'
+
+Write-Host '== Program file in use: setup must report failure'
+$lock = [IO.File]::Open("$default\NetWatchPro.exe", 'Open', 'Read', 'None')
+$p = Start-Process $Setup -ArgumentList '/S' -PassThru
+$done = $p.WaitForExit(60000)
+$lock.Dispose()
+Check ($done -and $p.ExitCode -eq 2) "exit code 2 (got $($p.ExitCode))"
 
 Write-Host '== Silent uninstall'
 Uninstall $default
@@ -77,6 +108,9 @@ $source = Join-Path $env:RUNNER_TEMP 'netwatchpro_config.json'
 Copy-Item (Join-Path $PSScriptRoot '..\deploy_config.json') $source
 Run $Setup "/S /CONFIG=$source /D=$custom"
 Check (Test-Path "$custom\NetWatchPro.exe") "installed in $custom"
+$acl = (icacls $custom) -join ' '
+Check ($acl -match 'BUILTIN\\Users:\(OI\)\(CI\)\(RX\)' -and $acl -notmatch 'Authenticated Users') 'users cannot replace the program'
+Check (((icacls "$custom\config") -join ' ') -match 'BUILTIN\\Users:\(OI\)\(CI\)\(M\)') 'users can change settings there'
 Check ((Get-FileHash "$custom\config\config.json").Hash -eq (Get-FileHash $source).Hash) 'supplied settings deployed'
 Start-Process "$custom\NetWatchPro.exe"
 Start-Sleep 5

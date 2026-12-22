@@ -5,7 +5,7 @@ use crate::timeutil;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::net::{ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -25,9 +25,16 @@ struct Inner {
     host: String,
     to_file: bool,
     file: Option<(File, String)>, // handle + the date (YYYY-MM-DD) its first line was written
-    syslog: Option<(UdpSocket, std::net::SocketAddr)>,
+    syslog: Option<Syslog>,
+    config_no: u64, // tells a syslog lookup that settings changed while it was running
     mem: VecDeque<String>,
     version: u64,
+}
+
+struct Syslog {
+    sock: UdpSocket,
+    addr: Option<SocketAddr>,    // None until the server name resolves
+    waiting: VecDeque<Vec<u8>>,  // messages logged before that
 }
 
 static LOGGER: OnceLock<Mutex<Inner>> = OnceLock::new();
@@ -38,7 +45,7 @@ fn lock() -> Option<std::sync::MutexGuard<'static, Inner>> {
 
 pub fn init(dir: &Path, host: &str) {
     let _ = LOGGER.set(Mutex::new(Inner {
-        dir: dir.to_path_buf(), host: host.to_string(), to_file: false, file: None, syslog: None,
+        dir: dir.to_path_buf(), host: host.to_string(), to_file: false, file: None, syslog: None, config_no: 0,
         mem: VecDeque::new(), version: 0,
     }));
 }
@@ -54,12 +61,33 @@ pub fn configure(to_file: bool, syslog: Option<(&str, u16)>, max_mb: u32) {
         rotate_stale_base(&dir);
         purge(&dir, max_mb);
     }
+    g.config_no += 1;
     if let Some((host, port)) = syslog {
-        if let Ok(mut addrs) = (host, port).to_socket_addrs() {
-            if let Some(a) = addrs.find(|a| a.is_ipv4()) {
-                if let Ok(s) = UdpSocket::bind("0.0.0.0:0") { g.syslog = Some((s, a)); }
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
+        let addr = host.parse::<Ipv4Addr>().ok().map(|ip| SocketAddr::from((ip, port)));
+        g.syslog = Some(Syslog { sock, addr, waiting: VecDeque::new() });
+        if addr.is_none() {
+            let (host, no) = (host.to_string(), g.config_no);
+            let _ = std::thread::Builder::new().name("syslog-dns".into()).spawn(move || resolve_syslog(&host, port, no));
+        }
+    }
+}
+
+/// Look the syslog server up in the background until it resolves.  DNS is often not available yet
+/// when Windows has just started, and a slow lookup must not hold up logging or the UI.
+fn resolve_syslog(host: &str, port: u16, config_no: u64) {
+    loop {
+        let addr = (host, port).to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4()));
+        {
+            let Some(mut g) = lock() else { return };
+            if g.config_no != config_no { return; }
+            if let (Some(a), Some(s)) = (addr, g.syslog.as_mut()) {
+                s.addr = Some(a);
+                for m in std::mem::take(&mut s.waiting) { let _ = s.sock.send_to(&m, a); }
+                return;
             }
         }
+        std::thread::sleep(std::time::Duration::from_secs(15));
     }
 }
 
@@ -85,6 +113,8 @@ fn archive(base: &Path, dir: &Path, day: &str) -> std::io::Result<()> {
 
 pub fn log(level: Level, msg: &str) {
     let Some(mut g) = lock() else { return };
+    // One entry is one line: text that came from the network must not be able to forge entries.
+    let msg: String = msg.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let now = timeutil::local_now();
     let line = format!("{} [{}] [{}] {}", now.full(), g.host, level.name(), msg);
     g.mem.push_back(line.clone());
@@ -103,11 +133,16 @@ pub fn log(level: Level, msg: &str) {
             let p = g.dir.join(BASE_NAME);
             if let Ok(f) = OpenOptions::new().create(true).append(true).open(&p) { g.file = Some((f, today)); }
         }
-        if let Some((f, _)) = g.file.as_mut() { let _ = writeln!(f, "{}", line); }
+        if let Some((f, _)) = g.file.as_mut() { let _ = f.write_all((line + "\n").as_bytes()); }
     }
-    if let Some((sock, addr)) = &g.syslog {
-        let m = format!("<{}>NetWatchPro[{}]: {} [{}] {}", 8 + level.syslog_sev(), g.host, now.full(), level.name(), msg);
-        let _ = sock.send_to(m.as_bytes(), addr);
+    if g.syslog.is_some() {
+        let m = format!("<{}>NetWatchPro[{}]: {} [{}] {}", 8 + level.syslog_sev(), g.host, now.full(), level.name(), msg).into_bytes();
+        if let Some(s) = g.syslog.as_mut() {
+            match s.addr {
+                Some(a) => { let _ = s.sock.send_to(&m, a); }
+                None => { if s.waiting.len() >= 200 { s.waiting.pop_front(); } s.waiting.push_back(m); }
+            }
+        }
     }
 }
 
@@ -132,9 +167,11 @@ fn log_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().map(|x| x.eq_ignore_ascii_case("log")).unwrap_or(false) {
+            // Only our own files: ordinary users can write here, and this may run with higher rights.
+            let ours = p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("netwatchpro"));
+            if ours && p.extension().map(|x| x.eq_ignore_ascii_case("log")).unwrap_or(false) {
                 if let Ok(md) = e.metadata() {
-                    if md.is_file() { v.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH))); }
+                    if e.file_type().is_ok_and(|t| t.is_file()) { v.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH))); }
                 }
             }
         }
@@ -150,20 +187,18 @@ pub fn fmt_bytes(b: u64) -> String {
 }
 
 /// Delete logs older than the retention window, then oldest-first until under `max_mb`.
-/// The live file (`netwatchpro.log`) is only removed by the size rule when nothing else is left to delete.
+/// The live file (`netwatchpro.log`) is open for writing, so it is never deleted; it is rotated daily.
 pub fn purge(dir: &Path, max_mb: u32) {
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(RETENTION_DAYS * 86_400);
-    for (p, _, mt) in log_files(dir) {
-        if mt < cutoff { let _ = std::fs::remove_file(p); }
-    }
-    if max_mb == 0 { return; }
-    let max_bytes = max_mb as u64 * 1_048_576;
+    let max_bytes = if max_mb == 0 { u64::MAX } else { max_mb as u64 * 1_048_576 };
     let mut files = log_files(dir);
     files.sort_by_key(|f| f.2);
     let mut total: u64 = files.iter().map(|f| f.1).sum();
-    while total > max_bytes && files.len() > 1 {
-        let (p, sz, _) = files.remove(0);
-        if std::fs::remove_file(&p).is_ok() { total -= sz; } else { break; }
+    let newest = files.last().map(|f| f.0.clone());
+    for (p, size, modified) in files {
+        if p.file_name().is_some_and(|n| n == BASE_NAME) { continue; }
+        let too_big = total > max_bytes && Some(&p) != newest.as_ref();
+        if (modified < cutoff || too_big) && std::fs::remove_file(&p).is_ok() { total -= size; }
     }
 }
 
@@ -202,8 +237,24 @@ mod tests {
         log(Level::Error, "boom");
         let text = std::fs::read_to_string(dir.join(BASE_NAME)).unwrap();
         assert!(text.contains("[TESTPC] [INFO] hello") && text.contains("[ERROR] boom"));
-        assert_eq!(mem_snapshot().1.len(), 2);
-        assert_eq!(recent_logs(&dir).len(), 3);
+        log(Level::Info, "fake\r\n2026-01-01 [ERROR] forged");
+        assert_eq!(std::fs::read_to_string(dir.join(BASE_NAME)).unwrap().lines().count(), 3);
+        // retention: old archives go; the live file and other programs' files stay
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+        std::fs::write(dir.join("other.log"), "x").unwrap();
+        for n in [BASE_NAME, "other.log", "netwatchpro_2026-01-04.log"] { OpenOptions::new().write(true).open(dir.join(n)).unwrap().set_modified(old).unwrap(); }
+        purge(&dir, 50);
+        assert!(dir.join(BASE_NAME).exists() && dir.join("other.log").exists() && !dir.join("netwatchpro_2026-01-04.log").exists());
+        // syslog by name: resolved in the background, messages logged meanwhile are delivered
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        configure(false, Some(("localhost", rx.local_addr().unwrap().port())), 50);
+        log(Level::Warn, "to syslog");
+        let mut b = [0u8; 300];
+        let n = rx.recv(&mut b).unwrap();
+        assert!(String::from_utf8_lossy(&b[..n]).starts_with("<12>NetWatchPro[TESTPC]: "));
+        assert_eq!(mem_snapshot().1.len(), 4);
+        assert_eq!(recent_logs(&dir).len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

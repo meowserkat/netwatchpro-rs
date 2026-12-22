@@ -28,8 +28,9 @@ if errorlevel 1 (
 
 if not exist dist mkdir dist
 copy /y "target\release\NetWatchPro.exe" "dist\NetWatchPro.exe" >nul
-if not exist "dist\NetWatchPro.exe" (
-    echo [ERROR] EXE not found after build.
+if errorlevel 1 (
+    echo [ERROR] Could not copy the new EXE to dist\. Close NetWatch Pro if it is
+    echo         running from there, then run this again.
     pause & exit /b 1
 )
 for %%f in ("dist\NetWatchPro.exe") do set SIZE=%%~zf
@@ -41,3 +42,4 @@ echo   App EXE built:  dist\NetWatchPro.exe  (~!SIZEKB! KB)
 echo   Now run build_installer.bat to create the setup package.
 echo ============================================================
 endlocal
+exit /b 0
