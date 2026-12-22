@@ -18,7 +18,8 @@ Versions 1.0.0 – 2.8.1 below are the original Python releases; 3.0.0 is the Ru
 ### Changed
 - README starts with the download link and short install steps. Build and release instructions
   moved to `BUILDING.md`.
-- No changes to the program itself.
+- The C runtime is linked into the EXE, so it also runs on PCs without the Visual C++
+  Redistributable. No other changes to the program.
 
 ---
 

@@ -44,6 +44,8 @@ Run $Setup '/S'
 Check (Test-Path "$default\NetWatchPro.exe") "installed in $default"
 Check ((InstalledVersion) -eq $Version) "Apps & Features shows $Version"
 Check (((icacls "$default\config") -join ' ') -match 'BUILTIN\\Users:\(OI\)\(CI\)\(M\)') 'users can change settings'
+$bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$default\NetWatchPro.exe"))
+Check ($bytes -notmatch 'VCRUNTIME140') 'needs no Visual C++ runtime'
 
 Write-Host '== First start'
 Start-Process "$default\NetWatchPro.exe"
