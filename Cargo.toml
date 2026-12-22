@@ -1,6 +1,6 @@
 [package]
 name = "netwatchpro"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 description = "NetWatch Pro - Windows internet / LAN / GPS monitor"
 license = "MIT"

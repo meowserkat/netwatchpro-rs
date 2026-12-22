@@ -6,6 +6,22 @@ Versions 1.0.0 – 2.8.1 below are the original Python releases; 3.0.0 is the Ru
 
 ---
 
+## [3.0.1] – One-click installer downloads
+
+### Added
+- Every new version is built on GitHub and published as a release with `NetWatchProSetup.exe`
+  attached. One download link always serves the newest version.
+- Before a release is published, its installer is installed, run, upgraded and uninstalled on a
+  clean Windows machine, including the `/S`, `/D=` and `/CONFIG=` switches.
+- `Cargo.lock`, so every build uses the same dependency versions.
+
+### Changed
+- README starts with the download link and short install steps. Build and release instructions
+  moved to `BUILDING.md`.
+- No changes to the program itself.
+
+---
+
 ## [3.0.0] – Rust rewrite
 
 Full port of v2.8.1 to Rust with feature parity, including all v2.8.1 security fixes

@@ -1,15 +1,48 @@
 # NetWatch Pro
 
-A native Windows internet, LAN and GPS connection monitor, written in Rust.
-It ships as one self-contained `NetWatchPro.exe` with no Python, runtime or DLLs to
-install, lives in the system tray, and deploys silently through PDQ Deploy, SCCM or any
-other tool that can run an NSIS installer.
+Watches your internet connection, the devices on your network and your Cradlepoint GPS, and
+tells you the moment something drops. It runs quietly in the Windows system tray.
 
-This is version 3.0.0, a rewrite of the Python 2.x application. Existing `config.json`
-files from 2.x load unchanged. See [CHANGELOG.md](CHANGELOG.md) for the full history.
+## [⬇ Download NetWatch Pro for Windows](https://github.com/meowserkat/claude-projects/releases/download/netwatchpro-latest/NetWatchProSetup.exe)
 
-> **Status:** the 3.0.0 Windows build is new. Build it and smoke-test it on one machine
-> before rolling it out widely.
+This link always gives you the newest version. You need Windows 10 or newer, 64-bit, and
+nothing else.
+
+## Install
+
+1. **Download** `NetWatchProSetup.exe` with the link above.
+2. **Open it.** If Windows shows a blue "Windows protected your PC" box, click **More info**,
+   then **Run anyway**. It appears because the installer isn't code-signed.
+3. Click **Yes** when Windows asks for permission, then **Next**, **Install** and **Finish**.
+
+NetWatch Pro opens and starts monitoring right away. There is nothing you have to set up.
+
+**To update:** download the newest installer and run it. Your settings are kept.
+
+**To uninstall:** Windows Settings → Apps → NetWatch Pro → Uninstall.
+
+## First steps
+
+- **Tray icon:** green means online, red means offline. Closing the window keeps NetWatch Pro
+  running in the tray. To quit, right-click the icon and choose **Exit**.
+- **Add your own devices:** right-click the tray icon → **Settings** → **Internal**, then add a
+  name and an IP address for each device.
+- **Start with Windows:** **Settings** → **Startup** → tick **Launch on Windows login**.
+- **GPS:** set your Cradlepoint router to send NMEA over UDP to this PC on port 17335. See
+  [GPS](#gps-cradlepoint).
+
+## Troubleshooting
+
+- **The download link says "404":** sign in to GitHub with an account that can see this project.
+- **Can't find the icon:** click the **^** arrow next to the clock; Windows hides new tray icons there.
+- **Pings always time out:** some networks block ICMP; pick a primary host that allows it.
+- **Tray icon missing after an Explorer restart:** it is re-added automatically.
+- **"Access denied" installing the service:** run the app as administrator.
+- **No sound:** requires an audio device; mp3/aac use Windows Media playback.
+
+---
+
+# Reference
 
 ## Features
 
@@ -30,76 +63,19 @@ files from 2.x load unchanged. See [CHANGELOG.md](CHANGELOG.md) for the full his
 | Startup | Autostart on login (HKCU Run) or install as a Windows service via NSSM |
 | Single instance | A second launch does nothing; DPI-aware, per-monitor |
 
-## Requirements
-
-**To run:** Windows 10 or newer, 64-bit. Nothing else.
-Windows service mode additionally needs [NSSM](https://nssm.cc) on `PATH`.
-
-**To build:**
-
-| Tool | Notes |
-|---|---|
-| Rust (stable, MSVC toolchain) | https://rustup.rs. Choose the `x86_64-pc-windows-msvc` toolchain |
-| Visual Studio Build Tools | Workload "Desktop development with C++" (provides the linker and `rc.exe`) |
-| Internet access | The first `cargo build` downloads crates (`native-tls`, `lettre`, `embed-resource`) |
-| NSIS 3.x | Only for the installer: https://nsis.sourceforge.io |
-| Python 3 | Optional; only `get_version.py` uses it, and `build_installer.bat` does not need it |
-
-## Build
-
-From the project folder:
-
-```
-build.bat
-```
-
-This runs `cargo build --release` and copies the result to `dist\NetWatchPro.exe`.
-Or run `cargo build --release` yourself; the EXE is `target\release\NetWatchPro.exe`.
-
-Build without TLS (no public-IP lookup, no e-mail submission; UNC submission still works):
-
-```
-cargo build --release --no-default-features
-```
-
-## Build the installer
-
-After `build.bat` has produced `dist\NetWatchPro.exe`:
-
-```
-build_installer.bat
-```
-
-The script reads the version from `Cargo.toml`, finds `makensis.exe`, embeds
-`assets\netwatchpro.ico`, and writes **`dist\NetWatchProSetup.exe`**. To bump the version,
-edit `version` in `Cargo.toml` (and `assets\app.manifest` if you want it to match), then
-rebuild both steps.
-
-## Run
-
-- Double-click `NetWatchPro.exe` (or use the Start Menu / Desktop shortcut the installer makes).
-- Closing the window minimises to the tray; right-click the tray icon for the menu, including Exit.
-- Settings: the gear/`...` menu in the header or the tray menu. Tabs: General, Public,
-  Internal, GPS, Logging, Startup.
-
-## Install
-
-**Interactively:** run `NetWatchProSetup.exe`. It detects an existing install and offers to
-upgrade or repair, lets you choose the folder (default `C:\Program Files\NetWatchPro`),
-creates Desktop and Start Menu shortcuts, and registers an uninstaller in Apps & Features.
-
-**Silently (PDQ Deploy / SCCM / command line):**
+## Install on many PCs (PDQ Deploy, SCCM, command line)
 
 | Goal | Command |
 |---|---|
-| Silent install | `NetWatchProSetup.exe /S` |
+| Silent install or update | `NetWatchProSetup.exe /S` |
 | Custom folder (`/D=` must be last, no quotes) | `NetWatchProSetup.exe /S /D=C:\Tools\NetWatchPro` |
 | Install with a predefined config | `NetWatchProSetup.exe /S /CONFIG=\\server\share\netwatchpro_config.json` |
 | Silent uninstall | `"%ProgramFiles%\NetWatchPro\Uninstall.exe" /S` |
 
 `deploy_config.json` is a template for `/CONFIG=`. Silent uninstall keeps `config\` and
 `logs\` so upgrades preserve settings; the interactive uninstaller asks. Details are in
-[PDQ_DEPLOY_GUIDE.md](PDQ_DEPLOY_GUIDE.md).
+[PDQ_DEPLOY_GUIDE.md](PDQ_DEPLOY_GUIDE.md). Older versions, with checksums, are on the
+[releases page](https://github.com/meowserkat/claude-projects/releases?q=netwatchpro).
 
 ## Files and locations
 
@@ -139,24 +115,8 @@ button to remove it.
 - Everything stays local. The only outbound lookup is the public IP from ipify.org; there
   is no telemetry.
 
-## Troubleshooting
+## For developers
 
-- **Pings always time out:** some networks block ICMP; pick a primary host that allows it.
-- **Tray icon missing after an Explorer restart:** it is re-added automatically.
-- **"Access denied" installing the service:** run the app as administrator.
-- **Build error about `link.exe` or `rc.exe`:** install the C++ Build Tools workload.
-- **No sound:** requires an audio device; mp3/aac use Windows Media playback.
-
-## Project layout
-
-| Path | Purpose |
-|---|---|
-| `src/json.rs`, `config.rs` | JSON parser/writer, config load, sanitise, atomic save |
-| `src/engine.rs`, `ping.rs` | Parallel ping engine, ICMP via `IcmpSendEcho` |
-| `src/gps.rs` | NMEA-over-UDP listener |
-| `src/logging.rs`, `submit.rs`, `zip.rs` | Logs, syslog, Submit Logs |
-| `src/win32.rs`, `src/ui/` | Win32 bindings and the UI (Windows only) |
-| `assets/` | Icon, manifest (Common Controls v6, per-monitor DPI), resource script |
-| `build.rs`, `build.bat`, `build_installer.bat`, `NetWatchProInstaller.nsi` | Build and packaging |
-
-The core is platform-neutral: `cargo test` runs the unit tests on any OS.
+NetWatch Pro is a single native EXE written in Rust. [BUILDING.md](BUILDING.md) covers building
+it yourself, the project layout and how to release a new version. All changes are in
+[CHANGELOG.md](CHANGELOG.md); `config.json` files from the Python 2.x versions load unchanged.
