@@ -107,7 +107,7 @@ mod tests {
         let bytes = z.finish().unwrap();
         let p = std::env::temp_dir().join(format!("nwp_zip_{}.zip", std::process::id()));
         std::fs::write(&p, bytes).unwrap();
-        let out = std::process::Command::new("python3").args(["-c", &format!(
+        let out = std::process::Command::new("python3").env("PYTHONIOENCODING", "utf-8").args(["-c", &format!(
             "import zipfile,sys; z=zipfile.ZipFile(r'{}'); assert z.testzip() is None; \
              print(sorted(z.namelist()), z.read('sysinfo.txt').decode(), len(z.read('logs/a.log')))", p.display())]).output().unwrap();
         std::fs::remove_file(&p).ok();
