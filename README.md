@@ -7,9 +7,6 @@ tells you the moment something drops. It runs quietly in the Windows system tray
 
 This link always gives you the newest version. You need Windows 10 or newer, 64-bit.
 
-This project is private, so [sign in to GitHub](https://github.com/login) before you click. If
-you don't have access yet, ask the owner to invite your GitHub account.
-
 ## Install
 
 1. **Download** `NetWatchProSetup.exe` with the link above.
@@ -35,8 +32,6 @@ NetWatch Pro opens and starts monitoring right away. There is nothing you have t
 
 ## Troubleshooting
 
-- **The download link says "404":** you aren't signed in to GitHub, or your account hasn't been
-  invited to this project.
 - **Can't find the icon:** click the **^** arrow next to the clock; Windows hides new tray icons there.
 - **Pings always time out:** some networks block ICMP; pick a primary host that allows it.
 - **Tray icon missing after an Explorer restart:** it is re-added automatically.
