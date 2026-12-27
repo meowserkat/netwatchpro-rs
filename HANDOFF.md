@@ -38,13 +38,15 @@ text in `config.json`, so use a send-only mailbox.
 - **Tested on a GitHub Windows machine:** both build scripts, 39 unit tests, silent install, upgrade, uninstall, `/D=`,
   `/CONFIG=`, a locked EXE, and two programs sharing the GPS port.
 - **Tested by you on 3.0.0:** the app's windows and general behaviour, and the installer build.
-- **Not tested since 3.0.0:** how the windows look, mp3/aac alerts, sending email, a real Cradlepoint with CAD running, the
-  tray icon at logon, clicking through the installer, and non-English Windows.
+- **Tested by you on 3.1.1** (one PC, reported 2026-12-26): "works great", with the Cradlepoint section skipped.
+  That covers clicking through the installer, the tray icon at logon, mp3/aac alerts and how the windows look.
+- **Not tested since 3.0.0:** a real Cradlepoint with CAD running (none was available). Sending email and
+  non-English Windows were optional checks and are not confirmed.
 - The last dependency check (2026-12-21) found no security advisories.
 
 ## Next steps
 
-1. Install 3.1.1 on one PC and go through the "Not tested since 3.0.0" list, starting with Cradlepoint and CAD together.
+1. Test Cradlepoint GPS and CAD together on one PC, trying both start orders.
 2. Then roll it out through PDQ, treating exit code 2 as a failed install.
 3. Optional: move `embed-resource` from 2.5 to 3. In `build.rs`, `compile(...)` then needs `.manifest_optional().unwrap()`.
 4. Optional: wrap or scroll long lines in the Live Log, which were cut off at the right edge in 3.0.0.
