@@ -449,12 +449,12 @@ mod tests {
     fn with_cs(body: &str) -> String { let c = body.bytes().fold(0u8, |a, x| a ^ x); format!("${}*{:02X}", body, c) }
     fn core() -> GpsCore { GpsCore::new(&Config::default_with_gateway("1.1.1.1")) }
     fn ip(s: &str) -> IpAddr { s.parse().unwrap() }
-    // The real payload from the user's IBR900: two sentences joined by "..".
-    const REAL: &[u8] = b"$GPRMC,164201.00,A,4209.152339,N,08758.091740,W,0.0,116.5,220726,2.1,W,A,V*45..$PCPTI,IBR900-236,164201,164201*08";
+    // What an IBR900 sends: two sentences joined by "..". The position is made up.
+    const REAL: &[u8] = b"$GPRMC,164201.00,A,1234.567890,N,03412.345678,W,0.0,116.5,220726,2.1,W,A,V*42..$PCPTI,IBR900-236,164201,164201*08";
 
     #[test]
     fn checksums() {
-        assert!(checksum_ok("$GPRMC,164201.00,A,4209.152339,N,08758.091740,W,0.0,116.5,220726,2.1,W,A,V*45"));
+        assert!(checksum_ok("$GPRMC,164201.00,A,1234.567890,N,03412.345678,W,0.0,116.5,220726,2.1,W,A,V*42"));
         assert!(checksum_ok("$PCPTI,IBR900-236,164201,164201*08"));
         assert!(!checksum_ok("$PCPTI,IBR900-236,164201,164201*09"));
         assert!(checksum_ok("$GPGGA,no,checksum"));
@@ -466,23 +466,23 @@ mod tests {
         g.handle_datagram(REAL, ip("10.0.0.1"), &None, 1000.0);
         let s = &g.state;
         assert_eq!(s.online, Some(true));
-        assert!((s.lat.unwrap() - 42.152539).abs() < 1e-5, "{:?}", s.lat);
-        assert!((s.lon.unwrap() + 87.968196).abs() < 1e-5, "{:?}", s.lon);
+        assert!((s.lat.unwrap() - 12.576132).abs() < 1e-5, "{:?}", s.lat);
+        assert!((s.lon.unwrap() + 34.205761).abs() < 1e-5, "{:?}", s.lon);
         assert_eq!(s.speed_knots, Some(0.0));
         assert_eq!(s.heading, Some(116.5));
         assert_eq!(s.utc_time.as_deref(), Some("16:42:01"));
         assert_eq!(s.fix_type.as_deref(), Some("GPS"));
         assert_eq!(s.fix_quality, Some(1));
         assert_eq!(s.device_id.as_deref(), Some("IBR900-236"));
-        assert_eq!(s.lat_str(), "42°09.1523' N");
-        assert_eq!(s.lon_str(), "087°58.0918' W");
+        assert_eq!(s.lat_str(), "12°34.5679' N");
+        assert_eq!(s.lon_str(), "034°12.3457' W");
     }
 
     #[test]
     fn gga_gsa_gsv_vtg() {
         let mut g = core();
         let all = [
-            with_cs("GNGGA,164201.00,4209.152339,N,08758.091740,W,1,09,0.9,215.4,M,-34.0,M,,"),
+            with_cs("GNGGA,164201.00,1234.567890,N,03412.345678,W,1,09,0.9,215.4,M,-34.0,M,,"),
             with_cs("GNGSA,A,3,01,02,03,04,05,06,07,08,09,,,,1.8,0.9,1.5"),
             with_cs("GPGSV,3,1,11,01,40,083,46"),
             with_cs("GNVTG,54.7,T,,M,2.3,N,4.3,K,A"),
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn bad_checksum_and_oversize_ignored() {
         let mut g = core();
-        g.handle_datagram(b"$GPRMC,164201.00,A,4209.152339,N,08758.091740,W,0.0,116.5,220726,2.1,W,A,V*00", ip("1.1.1.1"), &None, 1.0);
+        g.handle_datagram(b"$GPRMC,164201.00,A,1234.567890,N,03412.345678,W,0.0,116.5,220726,2.1,W,A,V*00", ip("1.1.1.1"), &None, 1.0);
         assert_eq!(g.state.online, None);
         let mut big = b"$GPRMC,".to_vec(); big.extend(vec![b'1'; 300]);
         g.handle_datagram(&big, ip("1.1.1.1"), &None, 1.0);
@@ -565,9 +565,9 @@ mod tests {
 
     #[test]
     fn coordinates_are_range_checked() {
-        assert_eq!(parse_coord("4209.152339", "N"), Some(42.152539));
+        assert_eq!(parse_coord("1234.567890", "N"), Some(12.576132));
         assert_eq!(parse_coord("00830.0", "W"), Some(-8.5));
-        for (v, h) in [("9100.0", "N"), ("18100.0", "E"), ("4260.0", "N"), ("infinf.0", "N"), ("-4209.1", "N"), (".5", "N"), ("", "")] {
+        for (v, h) in [("9100.0", "N"), ("18100.0", "E"), ("4260.0", "N"), ("infinf.0", "N"), ("-1234.5", "N"), (".5", "N"), ("", "")] {
             assert_eq!(parse_coord(v, h), None, "{} {}", v, h);
         }
         assert_eq!(num("nan"), None);

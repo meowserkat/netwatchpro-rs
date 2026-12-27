@@ -72,7 +72,7 @@ $router = [Net.Sockets.UdpClient]::new()
 $router.EnableBroadcast = $true
 $to = [Net.IPEndPoint]::new([Net.IPAddress]::Broadcast, 17335)
 $bad = [Text.Encoding]::Latin1.GetBytes("`$GPRMC,1,A,$([char]255).0,N,$([char]255).0,W,0,0")
-$fix = [Text.Encoding]::ASCII.GetBytes('$GPRMC,164201.00,A,4209.152339,N,08758.091740,W,0.0,116.5,220726,2.1,W,A,V*45..$PCPTI,IBR900-236,164201,164201*08')
+$fix = [Text.Encoding]::ASCII.GetBytes('$GPRMC,164201.00,A,1234.567890,N,03412.345678,W,0.0,116.5,220726,2.1,W,A,V*42..$PCPTI,IBR900-236,164201,164201*08')
 [void] $router.Send($bad, $bad.Length, $to)
 Start-Sleep 1
 [void] $router.Send($fix, $fix.Length, $to)

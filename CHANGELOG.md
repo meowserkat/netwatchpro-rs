@@ -6,6 +6,13 @@ Versions 1.0.0 – 2.8.1 below are the original Python releases; 3.0.0 is the Ru
 
 ---
 
+## [3.1.1] – Test data only
+
+### Changed
+- The GPS tests and the installer test use a made-up position. The program itself is unchanged.
+
+---
+
 ## [3.1.0] – Bug, security and performance review
 
 ### Security
