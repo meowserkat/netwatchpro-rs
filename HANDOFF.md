@@ -34,7 +34,7 @@ text in `config.json`, so use a send-only mailbox.
 
 - 3.1.1 is on `main` and [released](https://github.com/meowserkat/claude-projects/releases/tag/netwatchpro-v3.1.1)
   (pull request 48). It only changes test data, so the program is the same as 3.1.0 (pull requests 13 and 15), which had
-  all the fixes. There was no separate 3.0.1 release. No NetWatch Pro pull requests are open.
+  all the fixes. There was no separate 3.0.1 release. These notes were added in pull request 49.
 - **Tested on a GitHub Windows machine:** both build scripts, 39 unit tests, silent install, upgrade, uninstall, `/D=`,
   `/CONFIG=`, a locked EXE, and two programs sharing the GPS port.
 - **Tested by you on 3.0.0:** the app's windows and general behaviour, and the installer build.
@@ -46,7 +46,8 @@ text in `config.json`, so use a send-only mailbox.
 
 ## Next steps
 
-1. Test Cradlepoint GPS and CAD together on one PC, trying both start orders.
+1. Test Cradlepoint GPS and CAD together on one PC, trying both start orders
+   (section 2 of [TEST-3.1.1.md](TEST-3.1.1.md)).
 2. Then roll it out through PDQ, treating exit code 2 as a failed install.
 3. Optional: move `embed-resource` from 2.5 to 3. In `build.rs`, `compile(...)` then needs `.manifest_optional().unwrap()`.
 4. Optional: wrap or scroll long lines in the Live Log, which were cut off at the right edge in 3.0.0.
