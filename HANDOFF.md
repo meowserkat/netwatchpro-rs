@@ -1,5 +1,7 @@
 # NetWatch Pro (Rust): handoff
 
+> Moved to `meowserkat/netwatchpro-rs`. The project is now the repository root; any `netwatchpro-rs/` paths and `claude-projects` references below are from before the move.
+
 As of 2026-12-26, version **3.1.1**. Setup and use: [README.md](README.md). Building and releasing: [BUILDING.md](BUILDING.md).
 PDQ: [PDQ_DEPLOY_GUIDE.md](PDQ_DEPLOY_GUIDE.md). Full history: [CHANGELOG.md](CHANGELOG.md).
 

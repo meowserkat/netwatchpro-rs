@@ -3,7 +3,7 @@
 Watches your internet connection, the devices on your network and your Cradlepoint GPS, and
 tells you the moment something drops. It runs quietly in the Windows system tray.
 
-## [⬇ Download NetWatch Pro for Windows](https://github.com/meowserkat/claude-projects/releases/download/netwatchpro-latest/NetWatchProSetup.exe)
+## [⬇ Download NetWatch Pro for Windows](https://github.com/meowserkat/netwatchpro-rs/releases/download/netwatchpro-latest/NetWatchProSetup.exe)
 
 This link always gives you the newest version. You need Windows 10 or newer, 64-bit.
 
@@ -73,7 +73,7 @@ NetWatch Pro opens and starts monitoring right away. There is nothing you have t
 `deploy_config.json` is a template for `/CONFIG=`. Silent uninstall keeps `config\` and
 `logs\` so upgrades preserve settings; the interactive uninstaller asks. Details are in
 [PDQ_DEPLOY_GUIDE.md](PDQ_DEPLOY_GUIDE.md). Older versions, with checksums, are on the
-[releases page](https://github.com/meowserkat/claude-projects/releases?q=netwatchpro).
+[releases page](https://github.com/meowserkat/netwatchpro-rs/releases?q=netwatchpro).
 
 ## Files and locations
 
