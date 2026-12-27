@@ -3,7 +3,7 @@
 Pick one dispatch-like PC with CAD and a Cradlepoint. A GPS or CAD problem could affect dispatch, so use a
 spare or out-of-service unit if you have one.
 
-Download: https://github.com/meowserkat/claude-projects/releases/download/netwatchpro-v3.1.1/NetWatchProSetup.exe
+Download: https://github.com/meowserkat/netwatchpro-rs/releases/download/netwatchpro-v3.1.1/NetWatchProSetup.exe
 
 PC: ______  Windows version and language: ______  Date: ______
 

@@ -34,7 +34,7 @@ text in `config.json`, so use a send-only mailbox.
 
 ## Current status
 
-- 3.1.1 is on `main` and [released](https://github.com/meowserkat/claude-projects/releases/tag/netwatchpro-v3.1.1)
+- 3.1.1 is on `main` and [released](https://github.com/meowserkat/netwatchpro-rs/releases/tag/netwatchpro-v3.1.1)
   (pull request 48). It only changes test data, so the program is the same as 3.1.0 (pull requests 13 and 15), which had
   all the fixes. There was no separate 3.0.1 release. These notes were added in pull request 49.
 - **Tested on a GitHub Windows machine:** both build scripts, 39 unit tests, silent install, upgrade, uninstall, `/D=`,
