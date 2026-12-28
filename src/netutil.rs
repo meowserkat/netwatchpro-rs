@@ -33,20 +33,6 @@ pub fn run_capture(mut cmd: std::process::Command, timeout_secs: u64) -> Option<
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Run a command to completion; (success, combined stdout/stderr text).  No console window.
-pub fn run_status(mut cmd: std::process::Command) -> (bool, String) {
-    #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; cmd.creation_flags(NO_WINDOW); }
-    match cmd.stdin(std::process::Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if t.is_empty() { t = String::from_utf8_lossy(&o.stderr).trim().to_string(); }
-            (o.status.success(), t)
-        }
-        Err(e) => (false, e.to_string()),
-    }
-}
-
 pub fn parse_route_print(out: &str) -> Option<String> {
     // "  0.0.0.0   0.0.0.0   192.168.1.1   192.168.1.50   35"  (last column: metric, lowest wins)
     let mut best: Option<(u32, String)> = None;

@@ -90,6 +90,20 @@ Run $Setup '/S'
 Check (-not (Get-Process NetWatchPro -ErrorAction SilentlyContinue)) 'running copy closed'
 Check ((Get-Content $config -Raw | ConvertFrom-Json).check_interval_sec -eq 17) 'settings kept'
 
+Write-Host '== A linked config folder must not pass rights on to its target'
+$target = Join-Path $env:RUNNER_TEMP 'link_target'
+New-Item -ItemType Directory $target | Out-Null
+$before = (icacls $target) -join ' '
+Remove-Item "$default\config" -Recurse -Force
+New-Item -ItemType Junction -Path "$default\config" -Target $target | Out-Null
+Run $Setup '/S'
+Check (((icacls $target) -join ' ') -eq $before) 'link target permissions unchanged'
+Check (-not ((Get-Item "$default\config").Attributes -band [IO.FileAttributes]::ReparsePoint)) 'link replaced by a real folder'
+
+Write-Host '== A /CONFIG= file that is missing'
+$p = Start-Process $Setup -ArgumentList '/S /CONFIG=C:\no\such\file.json' -PassThru
+Check ($p.WaitForExit(120000) -and $p.ExitCode -eq 3) "exit code 3 (got $($p.ExitCode))"
+
 Write-Host '== Program file in use: setup must report failure'
 $lock = [IO.File]::Open("$default\NetWatchPro.exe", 'Open', 'Read', 'None')
 $p = Start-Process $Setup -ArgumentList '/S' -PassThru
@@ -99,7 +113,7 @@ Check ($done -and $p.ExitCode -eq 2) "exit code 2 (got $($p.ExitCode))"
 
 Write-Host '== Silent uninstall'
 Uninstall $default
-Check (Test-Path $config) 'settings kept for a later reinstall'
+Check (Test-Path "$default\config") 'config folder kept for a later reinstall'
 Remove-Item $default -Recurse -Force
 
 Write-Host '== /CONFIG= and /D='

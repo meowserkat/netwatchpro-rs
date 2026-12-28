@@ -16,8 +16,9 @@
 ;   /CONFIG=<path>  - Path to a pre-built config.json to deploy alongside the EXE
 ;                     If omitted, a default config is generated on first app launch.
 ;
-;   Exit code 0 = installed.  2 = not installed (Windows too old, or NetWatchPro.exe could
-;   not be replaced); an existing installation is left as it was.
+;   Exit code 0 = installed.  2 = not installed (Windows too old, a linked config\ or logs\
+;   folder could not be removed, or NetWatchPro.exe could not be replaced); an existing
+;   installation is left as it was.  3 = installed, but the /CONFIG= file was not applied.
 ;
 ; SILENT UNINSTALL:
 ;   "%ProgramFiles%\NetWatchPro\Uninstall.exe" /S
@@ -107,7 +108,8 @@ $\r$\n$\r$\nClick Next to continue."
 Var ConfigSourcePath   ; path passed via /CONFIG= (empty if not supplied)
 Var ServiceWasRunning  ; 1 = the optional Windows service was running and must be started again
 
-; Stop the service first (NSSM would restart the app right away), then any copy still running.
+; Stop the service that 3.1 and older could install (NSSM would restart the app right away),
+; then any copy still running.
 !macro StopApp
     StrCpy $ServiceWasRunning 0
     nsExec::Exec '${SC} stop ${SERVICE}'
@@ -134,6 +136,24 @@ Var ServiceWasRunning  ; 1 = the optional Windows service was running and must b
     ${If} $ServiceWasRunning == 1
         nsExec::ExecToLog '${SC} start ${SERVICE}'
         Pop $R2
+    ${EndIf}
+!macroend
+
+; Users can write inside config\ and logs\, so one of them can turn either into a link to another
+; folder.  Granting rights or copying there would then act on that folder.  A plain RMDir removes
+; only the link.
+!macro RemoveLink DIR
+    ClearErrors
+    ${GetFileAttributes} "${DIR}" "REPARSE_POINT" $R7
+    ${IfNot} ${Errors}
+    ${AndIf} $R7 == 1
+        ClearErrors
+        RMDir "${DIR}"
+        ${If} ${Errors}
+            !insertmacro StartServiceAgain
+            SetErrorLevel 2
+            Abort "${DIR} is a link and could not be removed."
+        ${EndIf}
     ${EndIf}
 !macroend
 
@@ -207,11 +227,13 @@ Section "NetWatch Pro" SecMain
     ;    Full Control would also let any user change the folder ACL / take ownership).
     ;    No /T: files inside inherit this anyway, and /T would follow a link that a user
     ;    placed in there and open up whatever it points to.
+    !insertmacro RemoveLink "$INSTDIR\config"
+    !insertmacro RemoveLink "$INSTDIR\logs"
     CreateDirectory "$INSTDIR\config"
     CreateDirectory "$INSTDIR\logs"
-    nsExec::ExecToLog '${ICACLS} "$INSTDIR\config" /grant *S-1-5-32-545:(OI)(CI)M /Q'
+    nsExec::ExecToLog '${ICACLS} "$INSTDIR\config" /grant *S-1-5-32-545:(OI)(CI)M /L /Q'
     Pop $R2
-    nsExec::ExecToLog '${ICACLS} "$INSTDIR\logs" /grant *S-1-5-32-545:(OI)(CI)M /Q'
+    nsExec::ExecToLog '${ICACLS} "$INSTDIR\logs" /grant *S-1-5-32-545:(OI)(CI)M /L /Q'
     Pop $R2
 
     ; ── Deploy predefined config.json if /CONFIG= was supplied ────────────
@@ -231,12 +253,14 @@ Section "NetWatch Pro" SecMain
                 ; Non-fatal — log and continue, app will generate its own default
                 DetailPrint "WARNING: Could not copy config from $ConfigSourcePath"
                 DetailPrint "         App will generate default config on first run."
+                SetErrorLevel 3
             ${Else}
                 DetailPrint "Deployed config.json from: $ConfigSourcePath"
             ${EndIf}
         ${Else}
             DetailPrint "WARNING: /CONFIG= path not found: $ConfigSourcePath"
             DetailPrint "         App will generate default config on first run."
+            SetErrorLevel 3
         ${EndIf}
     ${EndIf}
 
@@ -291,7 +315,9 @@ Section "NetWatch Pro" SecMain
         "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" \
         "$INSTDIR\Uninstall.exe"
 
-    !insertmacro StartServiceAgain
+    ; The service ran the app where nobody could see it, so it is no longer offered.
+    nsExec::Exec '${SC} delete ${SERVICE}'
+    Pop $R2
 
 SectionEnd
 
@@ -306,6 +332,8 @@ FunctionEnd
 Section "Uninstall"
 
     !insertmacro StopApp
+    nsExec::ExecToLog '${SC} delete ${SERVICE}'
+    Pop $R2
 
     ; Remove autostart entry if the app set one
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "NetWatchPro"
@@ -324,9 +352,6 @@ Section "Uninstall"
     IfSilent silent_uninstall interactive_uninstall
 
     interactive_uninstall:
-        ; Silent uninstall leaves the service entry, so a reinstall in the same folder still works
-        nsExec::ExecToLog '${SC} delete ${SERVICE}'
-        Pop $R2
         MessageBox MB_YESNO|MB_ICONQUESTION \
             "Remove configuration and log files?$\r$\n$\r$\n\
 $INSTDIR\config$\r$\n\

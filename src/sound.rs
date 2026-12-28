@@ -37,8 +37,8 @@ pub fn play_sync(sd: &SoundDef) {
     if sd.mute { return; }
     if !sd.wav.is_empty() && play_file(&sd.wav) { return; }
     let kind = preset_kind(&sd.preset);
-    if !sd.wav.is_empty() && kind == Preset::Custom {
-        // "Custom audio file" was chosen but it won't play (missing file, no codec ...).
+    if kind == Preset::Custom {
+        // "Custom audio file" was chosen but it won't play (no file, missing file, no codec ...).
         // An alert that silently does nothing is worse than a generic one.
         system_beep();
         return;

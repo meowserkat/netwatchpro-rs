@@ -231,6 +231,17 @@ impl Config {
     }
 }
 
+/// True when the Settings edit fields differ from the selected target, so saving would drop them.
+pub fn unapplied_edit(selected: Option<&Target>, edited: &Target) -> bool {
+    let Some(selected) = selected else { return !edited.host.is_empty() };
+    // The window reads a sound file only for the custom preset, so ignore a leftover path on others.
+    let mut s = selected.clone();
+    for sd in s.sound_down.iter_mut().chain(s.sound_up.iter_mut()) {
+        if sd.preset != "Custom audio file" { sd.wav.clear(); }
+    }
+    s != *edited
+}
+
 fn default_public_targets() -> Vec<Target> {
     vec![Target::public("Google DNS", "8.8.8.8"), Target::public("Cloudflare DNS", "1.1.1.1"),
          Target::public("OpenDNS", "208.67.222.222")]
@@ -422,6 +433,16 @@ mod tests {
         assert_eq!(preview(r#"{"log_submit":{"smtp_host":""}}"#), one("smtp_host", "(none)"));
         assert_eq!(preview(r#"{"log_to_syslog":true,"syslog_host":"evil"}"#), one("syslog server", "evil:514"));
         assert_eq!(preview(r#"{"wan_sound_offline":{"wav":"\\\\evil\\a.wav"}}"#), one("network sound files", "\\\\evil\\a.wav"));
+    }
+    #[test]
+    fn unapplied_target_edits_are_noticed() {
+        let mut saved = Target::internal("Printer", "10.0.0.9");
+        let shown = saved.clone();
+        saved.sound_up.as_mut().unwrap().wav = "C:\\old.wav".into();
+        assert!(!unapplied_edit(Some(&saved), &shown));
+        assert!(unapplied_edit(Some(&saved), &Target::internal("Printer", "10.0.0.10")));
+        assert!(unapplied_edit(None, &shown));
+        assert!(!unapplied_edit(None, &Target::internal("", "")));
     }
     #[test]
     fn utf16_config_loads() {
