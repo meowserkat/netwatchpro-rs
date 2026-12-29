@@ -6,7 +6,6 @@ use std::cell::RefCell;
 
 const WM_SUBMIT_DONE: u32 = WM_APP + 20;
 const REG_RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const SVC: &str = "NetWatchProSvc";
 const PAGES: [&str; 6] = ["General", "Public", "Internal", "GPS", "Logging", "Startup"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -14,7 +13,7 @@ enum PanelOp { Select, Add, Update, Delete, Up, Down }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
     Save, Cancel, Test(usize), Browse(usize), Preset(usize), Panel(bool, PanelOp),
-    PurgeNow, SubmitLogs, OpenLogs, InstallService, UninstallService,
+    PurgeNow, SubmitLogs, OpenLogs,
 }
 
 #[derive(Clone, Copy)]
@@ -265,11 +264,6 @@ fn build_startup(h: HWND) {
     let mut f = Form { parent: h, page: 5, x: 24, y: 48 };
     f.heading("Windows Autostart");
     let a = f.check("Launch on Windows login (HKCU Run registry key)", get_autostart());
-    f.gap(8);
-    f.heading("Windows Service (survives logout)");
-    f.note("Requires NSSM (nssm.cc) on PATH", 1);
-    f.button("Install as Windows Service", Action::InstallService, 4, 180);
-    f.button("Uninstall Service", Action::UninstallService, 192, 140);
     st(|t| t.autostart = a);
 }
 
@@ -300,9 +294,21 @@ fn load_selected(internal: bool) {
     }
 }
 
-fn panel_op(h: HWND, internal: bool, op: PanelOp) {
-    let Some((list, label, host, down, up, n)) = st(|t| { let p = if internal { &t.intp } else { &t.pubp }; (p.list, p.label, p.host, p.down, p.up, p.targets.len()) }) else { return };
+/// The target as the edit fields currently describe it.
+fn edited_target(internal: bool) -> Option<Target> {
+    let (label, host, down, up) = st(|t| { let p = if internal { &t.intp } else { &t.pubp }; (p.label, p.host, p.down, p.up) })?;
     let (lab, hst) = (get_text(label).trim().to_string(), get_text(host).trim().to_string());
+    let l = if lab.is_empty() { hst.clone() } else { lab };
+    Some(if internal {
+        let mut t = Target::internal(&l, &hst);
+        t.sound_down = down.map(read_snd); t.sound_up = up.map(read_snd);
+        t
+    } else { Target::public(&l, &hst) })
+}
+
+fn panel_op(h: HWND, internal: bool, op: PanelOp) {
+    let Some((list, host, n)) = st(|t| { let p = if internal { &t.intp } else { &t.pubp }; (p.list, p.host, p.targets.len()) }) else { return };
+    let hst = get_text(host).trim().to_string();
     let mut cur = st(|t| if internal { t.intp.sel } else { t.pubp.sel }).flatten();
     if op == PanelOp::Select {
         let i = unsafe { SendMessageW(list, LB_GETCURSEL, 0, 0) };
@@ -310,19 +316,11 @@ fn panel_op(h: HWND, internal: bool, op: PanelOp) {
         load_selected(internal);
         return;
     }
-    let mk_target = || -> Target {
-        let l = if lab.is_empty() { hst.clone() } else { lab.clone() };
-        if internal {
-            let mut t = Target::internal(&l, &hst);
-            t.sound_down = down.map(read_snd); t.sound_up = up.map(read_snd);
-            t
-        } else { Target::public(&l, &hst) }
-    };
     match op {
         PanelOp::Add | PanelOp::Update => {
             if hst.is_empty() { message_box(h, APP_NAME, "Enter a host name or IP address.", MB_OK | MB_ICONWARNING); return; }
             if op == PanelOp::Update && cur.is_none() { message_box(h, APP_NAME, "Select a target in the list first.", MB_OK | MB_ICONINFORMATION); return; }
-            let t = mk_target();
+            let Some(t) = edited_target(internal) else { return };
             let at = st(|s| { let p = if internal { &mut s.intp } else { &mut s.pubp };
                 if op == PanelOp::Add { p.targets.push(t); p.targets.len() - 1 } else { let i = cur.unwrap(); p.targets[i] = t; i } }).unwrap_or(0);
             refresh_list(internal, Some(at));
@@ -370,6 +368,13 @@ fn save(h: HWND) {
     c.gps_sound_offline = read_snd(2); c.gps_sound_online = read_snd(3);
     c.log_to_file = checked(log.0); c.log_to_syslog = checked(log.1); c.syslog_host = get_text(log.2).trim().to_string();
     c.syslog_port = slport; c.log_max_mb = maxmb;
+    for (internal, tab) in [(false, "Public"), (true, "Internal")] {
+        let selected = st(|t| { let p = if internal { &t.intp } else { &t.pubp }; p.sel.and_then(|i| p.targets.get(i).cloned()) }).flatten();
+        if edited_target(internal).is_some_and(|e| crate::config::unapplied_edit(selected.as_ref(), &e)) {
+            let q = format!("The {} tab has changes that were not added with Add or Update.\n\nSave without them?", tab);
+            if message_box(h, APP_NAME, &q, MB_YESNO | MB_ICONWARNING) != IDYES { return; }
+        }
+    }
     let (pubs, ints) = st(|t| (t.pubp.targets.clone(), t.intp.targets.clone())).unwrap_or_default();
     c.public_targets = pubs; c.internal_targets = ints;
     c.sanitize(); // clamp out-of-range values (interval 0, port 99999 …)
@@ -379,7 +384,7 @@ fn save(h: HWND) {
     unsafe { DestroyWindow(h); }
 }
 
-// ── Autostart / service ────────────────────────────────────────────────────────
+// ── Autostart ──────────────────────────────────────────────────────────────────
 
 fn get_autostart() -> bool { reg_has_value(HKEY_CURRENT_USER, REG_RUN, "NetWatchPro") }
 fn set_autostart(on: bool) {
@@ -388,47 +393,6 @@ fn set_autostart(on: bool) {
         reg_set_string(HKEY_CURRENT_USER, REG_RUN, "NetWatchPro", &format!("\"{}\"", exe))
     } else { reg_delete_value(HKEY_CURRENT_USER, REG_RUN, "NetWatchPro") };
     if !ok { message_box(0, "Registry Error", "Could not update the Windows autostart entry.", MB_OK | MB_ICONERROR); }
-}
-
-/// Absolute path of a working nssm.exe on PATH (so every later command runs exactly the verified binary).
-fn find_nssm() -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let p = dir.join("nssm.exe");
-        if dir.is_absolute() && p.is_file() {
-            let mut c = std::process::Command::new(&p); c.arg("version");
-            if crate::netutil::run_status(c).0 { return Some(p); }
-        }
-    }
-    None
-}
-
-fn install_service(h: HWND) {
-    let Some(nssm) = find_nssm() else { message_box(h, "NSSM not found", "Download nssm.exe from https://nssm.cc and add to PATH, then retry.", MB_OK | MB_ICONWARNING); return };
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let under = |v: &str| std::env::var_os(v).is_some_and(|d| std::path::Path::new(&exe).starts_with(d));
-    if !under("ProgramFiles") && !under("ProgramW6432") {
-        let q = format!("The service runs with full system rights, and NetWatch Pro is not installed in Program Files:\n\n{}\n\n\
-                         Anyone who can change files in that folder would gain full control of this PC.  Install the service anyway?", exe);
-        if message_box(h, "Service security", &q, MB_YESNO | MB_ICONWARNING) != IDYES { return; }
-    }
-    let steps: [Vec<&str>; 4] = [vec!["install", SVC, &exe], vec!["set", SVC, "DisplayName", APP_NAME], vec!["set", SVC, "Start", "SERVICE_AUTO_START"], vec!["start", SVC]];
-    let mut failed = vec![];
-    for a in steps {
-        let mut c = std::process::Command::new(&nssm); c.args(&a);
-        let (ok, out) = crate::netutil::run_status(c);
-        if !ok { failed.push(if out.is_empty() { "command failed".into() } else { out.chars().take(200).collect::<String>() }); }
-    }
-    if failed.is_empty() { message_box(h, "Service installed", &format!("'{}' installed via NSSM.", SVC), MB_OK | MB_ICONINFORMATION); }
-    else { message_box(h, "Service install problem", &format!("NSSM reported a problem (administrator rights are required):\n\n{}", failed.join("\n")), MB_OK | MB_ICONERROR); }
-}
-
-fn uninstall_service(h: HWND) {
-    let run = |exe: std::path::PathBuf, args: &[&str]| { let mut c = std::process::Command::new(exe); c.args(args); crate::netutil::run_status(c).0 };
-    let ok = if let Some(n) = find_nssm() { run(n.clone(), &["stop", SVC]); run(n, &["remove", SVC, "confirm"]) }
-             else { run(crate::netutil::sys32("sc.exe"), &["stop", SVC]); run(crate::netutil::sys32("sc.exe"), &["delete", SVC]) };
-    if ok { message_box(h, "Service removed", &format!("'{}' removed.", SVC), MB_OK | MB_ICONINFORMATION); }
-    else { message_box(h, "Service not removed", &format!("Could not remove '{}'. It may not exist, or administrator rights are required.", SVC), MB_OK | MB_ICONWARNING); }
 }
 
 // ── Submit logs (worker thread) ────────────────────────────────────────────────
@@ -477,8 +441,6 @@ fn on_action(h: HWND, a: Action) {
         }
         Action::SubmitLogs => start_submit(h),
         Action::OpenLogs => shell_open(&crate::paths::paths().log_dir.to_string_lossy()),
-        Action::InstallService => install_service(h),
-        Action::UninstallService => uninstall_service(h),
     }
 }
 

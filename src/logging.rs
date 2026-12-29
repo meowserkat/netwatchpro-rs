@@ -238,8 +238,12 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(BASE_NAME)).unwrap();
         assert!(text.contains("[TESTPC] [INFO] hello") && text.contains("[ERROR] boom"));
         log(Level::Info, "fake\r\n2026-01-01 [ERROR] forged");
-        assert_eq!(std::fs::read_to_string(dir.join(BASE_NAME)).unwrap().lines().count(), 3);
+        // Other tests log to the same global logger, so look for our lines and never count them all.
+        let text = std::fs::read_to_string(dir.join(BASE_NAME)).unwrap();
+        assert!(!text.lines().any(|l| l.starts_with("2026-01-01")), "forged entry");
+        assert!(text.lines().any(|l| l.contains("fake") && l.ends_with("forged")));
         // retention: old archives go; the live file and other programs' files stay
+        configure(false, None, 50); // or other tests' lines would refresh the live file's date
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
         std::fs::write(dir.join("other.log"), "x").unwrap();
         for n in [BASE_NAME, "other.log", "netwatchpro_2026-01-04.log"] { OpenOptions::new().write(true).open(dir.join(n)).unwrap().set_modified(old).unwrap(); }
@@ -247,13 +251,19 @@ mod tests {
         assert!(dir.join(BASE_NAME).exists() && dir.join("other.log").exists() && !dir.join("netwatchpro_2026-01-04.log").exists());
         // syslog by name: resolved in the background, messages logged meanwhile are delivered
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
-        rx.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
         configure(false, Some(("localhost", rx.local_addr().unwrap().port())), 50);
-        log(Level::Warn, "to syslog");
+        // Tests running alongside can log thousands of lines here and UDP then drops some: resend.
         let mut b = [0u8; 300];
-        let n = rx.recv(&mut b).unwrap();
-        assert!(String::from_utf8_lossy(&b[..n]).starts_with("<12>NetWatchPro[TESTPC]: "));
-        assert_eq!(mem_snapshot().1.len(), 4);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let sent = loop {
+            assert!(std::time::Instant::now() < deadline, "nothing reached the syslog server");
+            log(Level::Warn, "to syslog");
+            let found = std::iter::from_fn(|| rx.recv(&mut b).ok().map(|n| String::from_utf8_lossy(&b[..n]).into_owned()))
+                .take(1000).find(|m| m.contains("to syslog"));
+            if let Some(m) = found { break m; }
+        };
+        assert!(sent.starts_with("<12>NetWatchPro[TESTPC]: "));
         assert_eq!(recent_logs(&dir).len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -16,7 +16,8 @@ This link always gives you the newest version. You need Windows 10 or newer, 64-
 
 NetWatch Pro opens and starts monitoring right away. There is nothing you have to set up.
 
-**To update:** download the newest installer and run it. Your settings are kept.
+**To update:** download the newest installer and run it. Your settings are kept. A silent (`/S`) update
+closes NetWatch Pro and does not start it again.
 
 **To uninstall:** Windows Settings → Apps → NetWatch Pro → Uninstall.
 
@@ -35,7 +36,6 @@ NetWatch Pro opens and starts monitoring right away. There is nothing you have t
 - **Can't find the icon:** click the **^** arrow next to the clock; Windows hides new tray icons there.
 - **Pings always time out:** some networks block ICMP; pick a primary host that allows it.
 - **Tray icon missing after an Explorer restart:** it is re-added automatically.
-- **"Access denied" installing the service:** run the app as administrator.
 - **No sound:** requires an audio device; mp3/aac use Windows Media playback.
 
 ---
@@ -58,7 +58,7 @@ NetWatch Pro opens and starts monitoring right away. There is nothing you have t
 | Logging | Daily rotating log files (30 days plus size cap), optional UDP syslog, live in-app log |
 | Submit Logs | Bundles system info and the last 48 hours of logs, then copies to a UNC share and/or e-mails via SMTP with TLS |
 | Config import / export | Export omits the SMTP password; import confirms changes to log destinations |
-| Startup | Autostart on login (HKCU Run) or install as a Windows service via NSSM |
+| Startup | Autostart on login (HKCU Run) |
 | Single instance | A second launch does nothing; DPI-aware, per-monitor |
 
 ## Install on many PCs (PDQ Deploy, SCCM, command line)
@@ -97,12 +97,6 @@ router's address so other LAN devices cannot spoof position data (blank accepts 
 an invalid entry blocks everything). To share the feed with other software such as a CAD
 program, have the router send to the subnet broadcast address: the app binds with
 `SO_REUSEADDR` and `SO_BROADCAST` so both programs can use the port.
-
-## Windows service (optional)
-
-Install [NSSM](https://nssm.cc) on `PATH`, then Settings -> Startup -> **Install as Windows
-Service** (administrator required). The service is `NetWatchProSvc`; use the matching
-button to remove it.
 
 ## Security and privacy
 

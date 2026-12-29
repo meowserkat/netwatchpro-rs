@@ -9,15 +9,25 @@ pub type Pinger = Arc<dyn Fn(&str, f64) -> Option<f64> + Send + Sync>;
 
 pub fn system_pinger() -> Pinger { Arc::new(|h, t| ping(h, t)) }
 
-pub fn resolve_v4(host: &str) -> Option<Ipv4Addr> {
+pub fn resolve_v4(host: &str, timeout_sec: f64) -> Option<Ipv4Addr> {
     if let Ok(IpAddr::V4(ip)) = host.parse::<IpAddr>() { return Some(ip); }
-    (host, 0u16).to_socket_addrs().ok()?.find_map(|a| match a.ip() { IpAddr::V4(v) => Some(v), _ => None })
+    let host = host.to_string();
+    within(timeout_sec, move || (host.as_str(), 0u16).to_socket_addrs().ok()?
+        .find_map(|a| match a.ip() { IpAddr::V4(v) => Some(v), _ => None }))
+}
+
+/// `f`'s result, or None when it takes too long.  A name lookup can't be cancelled, and with a dead
+/// DNS server it would hold up every other host's result.  The thread ends when the OS gives up.
+fn within<T: Send + 'static>(timeout_sec: f64, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("resolve".into()).spawn(move || { let _ = tx.send(f()); }).ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs_f64(timeout_sec)).ok().flatten()
 }
 
 #[cfg(any(windows, nwp_check))]
 pub fn ping(host: &str, timeout_sec: f64) -> Option<f64> {
     use crate::win32::*;
-    let ip = resolve_v4(host)?;
+    let ip = resolve_v4(host, timeout_sec)?;
     unsafe {
         let h = IcmpCreateFile();
         if h == INVALID_HANDLE_VALUE || h == 0 { return None; }
@@ -39,10 +49,22 @@ pub fn ping(host: &str, timeout_sec: f64) -> Option<f64> {
 
 #[cfg(not(any(windows, nwp_check)))]
 pub fn ping(host: &str, timeout_sec: f64) -> Option<f64> {
-    let ip = resolve_v4(host)?;
+    let ip = resolve_v4(host, timeout_sec)?;
     let mut c = std::process::Command::new("ping");
     c.args(["-c", "1", "-W", &format!("{}", timeout_sec.ceil() as u32), &ip.to_string()]);
     let out = crate::netutil::run_capture(c, timeout_sec.ceil() as u64 + 2)?;
     let i = out.find("time=")?;
     out[i + 5..].split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slow_lookup_is_abandoned() {
+        let t0 = std::time::Instant::now();
+        assert_eq!(within(0.1, || { std::thread::sleep(std::time::Duration::from_secs(2)); Some(1) }), None);
+        assert!(t0.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(within(1.0, || Some(1)), Some(1));
+    }
 }

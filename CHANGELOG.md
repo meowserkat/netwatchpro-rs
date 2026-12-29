@@ -6,6 +6,25 @@ Versions 1.0.0 – 2.8.1 below are the original Python releases; 3.0.0 is the Ru
 
 ---
 
+## [3.2.0] – Audit fixes
+
+### Security
+- Setup removes a `config\` or `logs\` folder that was turned into a link, so it can't grant users
+  rights on the folder it points to.
+- `deploy_config.json` no longer names a real mail domain or share.
+
+### Removed
+- The optional Windows service. It ran where nobody could see or hear it. Upgrading deletes it;
+  use **Launch on Windows login** instead.
+
+### Fixed
+- Setup exits with code 3 when the `/CONFIG=` file can't be applied, instead of reporting success.
+- Save & Apply asks before dropping target changes that were not added with Add or Update.
+- "Custom audio file" with no file beeps instead of staying silent.
+- A slow or dead DNS server no longer delays the results for other hosts.
+
+---
+
 ## [3.1.1] – Test data only
 
 ### Changed

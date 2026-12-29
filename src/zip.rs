@@ -93,6 +93,16 @@ impl<W: Write> ZipWriter<W> {
     }
 }
 
+/// A working Python for the tests that read a zip back.  On Windows `python3` is often only a
+/// Microsoft Store shortcut.  GitHub must have one; elsewhere the read-back is skipped.
+#[cfg(test)]
+pub fn test_python() -> Option<&'static str> {
+    let found = ["python3", "python", "py"].into_iter()
+        .find(|p| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+    assert!(found.is_some() || std::env::var_os("GITHUB_ACTIONS").is_none(), "no Python on the build machine");
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,7 +119,8 @@ mod tests {
         let bytes = z.finish().unwrap();
         let p = std::env::temp_dir().join(format!("nwp_zip_{}.zip", std::process::id()));
         std::fs::write(&p, bytes).unwrap();
-        let out = std::process::Command::new("python3").env("PYTHONIOENCODING", "utf-8").args(["-c", &format!(
+        let Some(python) = test_python() else { return };
+        let out = std::process::Command::new(python).env("PYTHONIOENCODING", "utf-8").args(["-c", &format!(
             "import zipfile,sys; z=zipfile.ZipFile(r'{}'); assert z.testzip() is None; \
              print(sorted(z.namelist()), z.read('sysinfo.txt').decode(), len(z.read('logs/a.log')))", p.display())]).output().unwrap();
         std::fs::remove_file(&p).ok();

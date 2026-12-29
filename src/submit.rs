@@ -349,10 +349,12 @@ mod tests {
         let copied: Vec<_> = std::fs::read_dir(&share).unwrap().flatten().collect();
         assert_eq!(copied.len(), 1);
         assert!(copied[0].file_name().to_string_lossy().starts_with("NetWatchPro_PC_01_bad_name_"));
-        let out = std::process::Command::new("python3").args(["-c", &format!(
-            "import zipfile; z=zipfile.ZipFile(r'{}'); print(z.namelist(), z.read('logs/netwatchpro.log'))", copied[0].path().display())]).output().unwrap();
-        let s = String::from_utf8_lossy(&out.stdout);
-        assert!(s.contains("sysinfo.txt") && s.contains("logs/netwatchpro.log") && s.contains("line1"), "{} {:?}", s, out.stderr);
+        if let Some(python) = crate::zip::test_python() {
+            let out = std::process::Command::new(python).args(["-c", &format!(
+                "import zipfile; z=zipfile.ZipFile(r'{}'); print(z.namelist(), z.read('logs/netwatchpro.log'))", copied[0].path().display())]).output().unwrap();
+            let s = String::from_utf8_lossy(&out.stdout);
+            assert!(s.contains("sysinfo.txt") && s.contains("logs/netwatchpro.log") && s.contains("line1"), "{} {:?}", s, out.stderr);
+        }
         // relative / missing UNC rejected
         assert!(submit_to_unc(&copied[0].path(), "relative\\dir").is_err());
         assert!(submit_to_unc(&copied[0].path(), "/definitely/not/here").is_err());

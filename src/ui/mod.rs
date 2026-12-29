@@ -136,8 +136,8 @@ pub fn register_class(name: &str, proc_: WNDPROC, bg: isize, cursor: bool) {
 /// show its window, and the user is told).
 pub fn claim_single_instance() -> bool {
     if acquire_single_instance("Global\\NetWatchPro_SingleInstance") { return true; }
-    // As a service, a message box would wait forever for a click nobody can make.  Just end; NSSM
-    // starts the service again and it takes over once the other copy is closed.
+    // As a service (set up by hand: the installer removes ours), a message box would wait forever
+    // for a click nobody can make.
     if is_service_session() { return false; }
     unsafe {
         let hwnd = FindWindowW(wide("NetWatchProMain").as_ptr(), std::ptr::null());
